@@ -1,0 +1,11 @@
+# 生成的报告和数据文件
+ecmwf_aws_*.md
+ecmwf_aws_*.json
+ecmwf_mirror_compare_*.md
+
+# Python
+__pycache__/
+*.pyc
+
+# IDE
+.vscode/

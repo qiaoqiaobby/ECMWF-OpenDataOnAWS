@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python ecmwf_aws_explorer.py*)",
+      "Bash(python ecmwf_aws_explorer2md.py*)",
+      "Bash(python ecmwf_mirror_compare.py*)",
+      "Bash(pip install requests*)",
+      "Bash(pip install rich*)",
+      "Bash(head -n *)",
+      "Bash(wc -l *)"
+    ]
+  }
+}
