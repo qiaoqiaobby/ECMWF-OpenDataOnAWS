@@ -3,9 +3,14 @@ ecmwf_aws_*.md
 ecmwf_aws_*.json
 ecmwf_mirror_compare_*.md
 
+# 下载的 GRIB2 数据缓存
+zpjh_data/
+china_pl_data/
+
 # Python
 __pycache__/
 *.pyc
+*.grib2
 
 # IDE
 .vscode/

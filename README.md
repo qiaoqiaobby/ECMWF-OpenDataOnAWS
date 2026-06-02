@@ -1,8 +1,8 @@
 <p align="center">
   <h1 align="center">🌍 ECMWF-OpenDataOnAWS</h1>
   <p align="center">
-    <strong>ECMWF 气象开放数据发现工具包</strong><br>
-    <em>Real-time discovery toolkit for ECMWF Open Data across cloud mirrors</em>
+    <strong>ECMWF 气象开放数据发现与获取工具包</strong><br>
+    <em>Real-time discovery & extraction toolkit for ECMWF Open Data across cloud mirrors</em>
   </p>
   <p align="center">
     <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+">
@@ -15,29 +15,95 @@
 
 ---
 
-> **一句话说清**：自动探测 ECMWF 全球气象预报数据在 AWS / ECMWF / Azure / Google Cloud 四家镜像上的实时可用性，生成可直接执行的数据获取清单。
+> **一句话说清**：自动探测 ECMWF 全球气象预报数据在四家云镜像上的可用性，生成数据资产清单，并支持按区域/站点提取航空气象数据。
 
-**三大核心能力**：
+**五大核心能力**：
 
 - 📊 **数据资产盘点** — 探测最新可用时次，输出业务导向的 Markdown 报告（产品说明 + 下载地址 + wget 命令）
 - ⚡ **镜像对比测速** — 并发探测四家云镜像的可用性与响应延迟，一键得出"该用哪家"
-- 🔍 **参数速查** — IFS 压力层 9 变量 × 14 层 + 地面层 34 变量 + 海浪 13 参数，完整索引
+- 🔍 **参数速查** — IFS 压力层 9 变量 × 14 层 + 地面层 49 变量 + 海浪 13 参数，完整索引
+- ✈️ **航空气象提取** — 自动下载 GRIB2，提取 ZPJH（西双版纳）机场地面 + 高空气象简报
+- 🗺️ **区域数据裁剪** — 下载全球数据 → 裁剪中国区域（15-55°N, 70-140°E）→ 保存 NetCDF
 
 ---
 
 ## 📋 目录
 
+- [谁在用这个工具](#-谁在用这个工具)
 - [效果预览](#-效果预览)
 - [快速开始](#-快速开始)
+- [详细使用指南](#-详细使用指南)
 - [脚本详解](#-脚本详解)
   - [数据资产盘点报告](#1-数据资产盘点报告)
   - [四家镜像对比](#2-四家镜像对比)
   - [Rich 终端探索](#3-rich-终端探索)
+- [航空气象脚本](#-航空气象脚本)
+  - [ZPJH 地面气象](#4-zpjh-地面气象提取)
+  - [中国区高空数据](#5-中国区高空数据下载)
+- [参考文档](#-参考文档)
 - [数据源说明](#-数据源说明)
 - [数据产品速查](#-数据产品速查)
 - [项目架构](#-项目架构)
 - [FAQ](#-faq)
 - [License](#-license)
+
+---
+
+## 👤 谁在用这个工具
+
+### 产品经理 / 业务决策者
+
+> "现在能拿到什么 ECMWF 数据？覆盖多远？该用哪家云？"
+
+| 你想做的 | 运行什么 | 你会得到什么 |
+|---------|---------|-------------|
+| 查看最新可用数据全貌 | `python ecmwf_aws_explorer2md.py` | 一份 Markdown 报告：时次、覆盖范围、文件清单、下载地址 |
+| 决定从哪家云下载最快 | `python ecmwf_mirror_compare.py` | 四家镜像对比表 + "推荐 AWS"一句话结论 |
+
+**你只需要**：`pip install requests`，一条命令，打开生成的 `.md` 文件即可。不需要理解 GRIB2、气象参数、Python 编程。
+
+**典型操作**：
+
+```bash
+python ecmwf_aws_explorer2md.py     # 30 秒后生成报告
+# 用 VS Code / Typora / GitHub 打开 ecmwf_aws_YYYYMMDD_HHz.md
+# 直接看"总览"章节 → 30 秒了解全貌
+```
+
+---
+
+### 技术人员 / 气象工程师
+
+> "如何获取 ZPJH 机场的高空风温数据？如何裁剪中国区域？"
+
+| 你想做的 | 运行什么 | 你会得到什么 |
+|---------|---------|-------------|
+| 获取 ZPJH 地面气象简报 | `python scripts/zpjh_weather.py` | GRIB2 文件 + 航空气象简报（风/温/压/降水/云量） |
+| 下载中国区高空数据 | `python scripts/china_upperair.py` | 中国区 NetCDF（压力层 9 变量 × 14 层）+ ZPJH 高空简报 |
+| 终端交互式浏览数据结构 | `python ecmwf_aws_explorer.py` | Rich 表格 + JSON 快照 |
+
+**你需要**：核心依赖 + 扩展依赖（xarray, cfgrib, eccodes）。可以基于这些脚本二次开发——改坐标、改参数、接入自己的数据管线。
+
+**典型操作**：
+
+```bash
+# 安装扩展依赖
+conda install -c conda-forge eccodes cfgrib xarray netCDF4
+
+# 获取 ZPJH 未来 48h 地面气象
+python scripts/zpjh_weather.py --steps 0,6,12,24,48
+
+# 下载中国区高空数据（f024 预报）
+python scripts/china_upperair.py --steps 24
+```
+
+**二次开发提示**：修改脚本顶部的坐标常量即可适配其他机场：
+
+```python
+# zpjh_weather.py 第 18-19 行
+ZPJH_LAT = 21.97    # 改成你的机场纬度
+ZPJH_LON = 100.76   # 改成你的机场经度
+```
 
 ---
 
@@ -79,8 +145,13 @@
 ### 1. 安装依赖
 
 ```bash
-pip install requests        # 必需（仅此一个）
-pip install rich             # 可选（仅终端版需要）
+# 基础依赖（数据发现 + 报告生成）
+pip install requests           # 必需
+pip install rich               # 可选（仅终端版）
+
+# 扩展依赖（数据下载 + 提取，scripts/ 目录需要）
+pip install xarray cfgrib netCDF4
+conda install -c conda-forge eccodes    # GRIB2 解码器，建议用 conda
 ```
 
 ### 2. 运行
@@ -105,6 +176,97 @@ python ecmwf_aws_explorer.py
 ecmwf_aws_20260601_18z.md
 ecmwf_mirror_compare_20260601_18z.md
 ```
+
+---
+
+## 📘 详细使用指南
+
+> 以下四个场景覆盖了从"了解数据"到"拿到数据"的完整路径。
+
+### 场景 A：生成数据盘点报告
+
+**你想知道**：现在能拿到什么 ECMWF 数据？
+
+```bash
+# 前置：仅需 requests
+pip install requests
+
+# Step 1: 运行（自动探测最新时次，约 30-60 秒）
+python ecmwf_aws_explorer2md.py
+
+# Step 2: 打开报告
+# 文件名格式：ecmwf_aws_20260601_18z.md
+# 用 VS Code / Typora / 浏览器打开
+
+# Step 3: 查看总览
+# 前 30 行 = 运行时次 + 预报范围 + 文件统计 + 一句话结论
+# 后面 = 每个产品的文件清单 + wget 下载命令
+```
+
+**输出**：一份 Markdown 报告，含总览 + 4 类产品明细 + 参数速查 + 镜像地址。
+
+---
+
+### 场景 B：对比四家镜像选最优
+
+**你想知道**：AWS / ECMWF / Azure / Google，哪家数据最全、响应最快？
+
+```bash
+# Step 1: 运行（并发探测 160 个请求，约 60-90 秒）
+python ecmwf_mirror_compare.py
+
+# Step 2: 打开报告，直接看"选源建议"
+# 会告诉你：推荐 AWS 作为主数据源（数据最全 + 响应最快）
+```
+
+**输出**：对比报告，含各源可用率/延迟/数据量 + 逐文件对比表 + 差异分析。
+
+---
+
+### 场景 C：获取 ZPJH 航空气象数据
+
+**你想知道**：西双版纳机场未来 48 小时的风/温/压/降水/云量？
+
+```bash
+# Step 1: 安装扩展依赖（首次使用）
+conda install -c conda-forge eccodes cfgrib xarray
+# 或 pip install xarray cfgrib eccodes
+
+# Step 2: 运行（下载 + 解析，每步长约 140 MB）
+python scripts/zpjh_weather.py --steps 0,6,12,24,48
+
+# Step 3: 查看简报
+# 终端直接输出 + 保存到 zpjh_data/zpjh_YYYYMMDD_HHz.txt
+
+# Step 4: 如果只想下载原始 GRIB2（不解析）
+python scripts/zpjh_weather.py --download-only
+```
+
+**输出**：航空气象简报（风向/风速/阵风/温度/露点/气压/降水/云量）+ GRIB2 原始文件。
+
+---
+
+### 场景 D：下载中国区高空数据
+
+**你想知道**：中国区域各压力层的风温湿分布？ZPJH 上空各层情况？
+
+```bash
+# Step 1: 安装依赖（同场景 C，加 netCDF4）
+conda install -c conda-forge eccodes cfgrib xarray netCDF4
+
+# Step 2: 下载 + 裁剪（全球 140 MB → 中国区 ~15 MB）
+python scripts/china_upperair.py --steps 0,24
+
+# Step 3: 查看 ZPJH 高空简报
+# 终端输出各层：高度/温度/风向风速/湿度/垂直速度
+# 保存到 china_pl_data/zpjh_upperair_YYYYMMDD_HHz.txt
+
+# Step 4: 使用 NetCDF 文件做进一步分析
+# china_pl_data/china_pl_YYYYMMDD_HHz_f024.nc
+# 可用 Python / NCL / GrADS / QGIS 打开
+```
+
+**输出**：中国区压力层 NetCDF（9 变量 × 14 层 × 161×281 网格）+ ZPJH 高空简报。
 
 ---
 
@@ -213,6 +375,66 @@ python ecmwf_aws_explorer2md.py -o 今日数据.md
 
 ---
 
+## ✈️ 航空气象脚本
+
+> `scripts/` 目录下的脚本用于实际下载 GRIB2 数据并提取指定站点的气象要素。
+
+### 4. ZPJH 地面气象提取
+
+> `scripts/zpjh_weather.py` — 下载 GRIB2 并提取西双版纳机场地面气象简报
+
+```bash
+python scripts/zpjh_weather.py                         # 自动最新时次
+python scripts/zpjh_weather.py --steps 0,6,12,24,48    # 指定步长
+python scripts/zpjh_weather.py --download-only          # 只下载不解析
+```
+
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| `--date` | 指定日期 | 自动探测 |
+| `--cycle` | 指定时次 | 自动探测 |
+| `--steps` | 预报步长（逗号分隔） | 0,3,6,...,48 |
+| `--download-only` | 只下载 GRIB2 | 否 |
+| `--output-dir` | 输出目录 | `zpjh_data/` |
+
+**额外依赖**：`pip install xarray cfgrib eccodes`（Windows: `conda install -c conda-forge eccodes cfgrib xarray`）
+
+**输出**：航空气象简报 — 风向/风速/阵风/温度/露点/气压/降水/云量
+
+---
+
+### 5. 中国区高空数据下载
+
+> `scripts/china_upperair.py` — 下载全球 GRIB2 → 裁剪中国区压力层 → ZPJH 高空简报
+
+```bash
+python scripts/china_upperair.py                       # 自动最新时次
+python scripts/china_upperair.py --steps 0,24           # 只取分析场和 24h 预报
+python scripts/china_upperair.py --keep-global          # 保留全球文件
+```
+
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| `--steps` | 预报步长 | 0,6,12,24,48 |
+| `--output-dir` | 输出目录 | `china_pl_data/` |
+| `--download-only` | 只下载不处理 | 否 |
+| `--keep-global` | 保留全球 GRIB2 | 否（裁剪后删除） |
+
+**三步流程**：全球 GRIB2 (~140 MB) → 中国区 pl NetCDF (~10-15 MB) → ZPJH 高空简报
+
+**输出**：各压力层（1000-10 hPa）的高度/温度/风向风速/湿度/垂直速度
+
+---
+
+## 📚 参考文档
+
+| 文档 | 内容 |
+|------|------|
+| [docs/ecmwf-opendata-vs-aws.md](docs/ecmwf-opendata-vs-aws.md) | ECMWF 官网规格 vs AWS 实测对比（参数覆盖率/差异分析） |
+| [docs/zpjh-aviation-weather.md](docs/zpjh-aviation-weather.md) | ZPJH 航空气象实战指南（参数对应/下载地址/定时方案） |
+
+---
+
 ## 🌐 数据源说明
 
 ### 四家镜像
@@ -300,7 +522,7 @@ https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com
 </details>
 
 <details>
-<summary><strong>🔽 地面层参数（levtype=sfc/sol）— 34 变量</strong></summary>
+<summary><strong>🔽 地面层参数（levtype=sfc/sol）— 49 变量</strong></summary>
 
 | short_name | ID | 名称 | 备注 |
 |------------|----|------|------|
@@ -333,6 +555,21 @@ https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com
 | `sshf` | 146 | Surface sensible heat flux | |
 | `e` | 182 | Evaporation | |
 | `pev` | 228251 | Potential evaporation | |
+| `tprate` | 260048 | Total precipitation rate | |
+| `ptype` | 260015 | Precipitation type | |
+| `cp` | 228143 | Convective precipitation | |
+| `lcc` | 3073 | Low cloud cover | |
+| `mcc` | 3074 | Medium cloud cover | |
+| `hcc` | 3075 | High cloud cover | |
+| `ttr` | 179 | Top net thermal radiation | |
+| `str` | 177 | Surface net thermal radiation | |
+| `ssr` | 176 | Surface net solar radiation | |
+| `rsn` | 33 | Snow density | |
+| `fscov` | 260289 | Fraction of snow cover | |
+| `rowe` | 231002 | Runoff water equivalent | |
+| `nsss` | 181 | Northward turbulent surface stress | |
+| `ewss` | 180 | Eastward turbulent surface stress | |
+| `sst` | 34 | Sea-surface temperature | |
 | `asn` | 32 | Snow albedo | |
 | `z` | 129 | Geopotential | step=0 静态场 |
 | `lsm` | 172 | Land-sea mask | |
@@ -373,19 +610,32 @@ ECMWF-OpenDataOnAWS/
 ├── ecmwf_aws_explorer2md.py     # 📄 业务导向 Markdown 报告（主力脚本）
 ├── ecmwf_mirror_compare.py      # ⚡ 四家镜像对比测速
 │
+├── scripts/
+│   ├── zpjh_weather.py          # ✈️ ZPJH 机场地面气象提取
+│   └── china_upperair.py        # 🗺️ 中国区压力层数据 + 高空简报
+│
+├── docs/
+│   ├── ecmwf-opendata-vs-aws.md # 📋 官网 vs AWS 对比分析
+│   └── zpjh-aviation-weather.md # ✈️ ZPJH 航空气象实战指南
+│
 ├── CLAUDE.md                    # 🤖 Claude Code 项目文档
 ├── README.md                    # 📖 本文件
-├── .gitignore                   # 🚫 排除生成物
+├── .gitignore                   # 🚫 排除生成物 + 数据缓存
 │
 └── .claude/                     # ⚙️ Claude Code 配置
-    ├── settings.json            #    权限白名单
+    ├── settings.json            #    权限白名单（13 条规则）
     ├── rules/
     │   ├── core.md              #    编码规则
     │   └── ecmwf-data.md        #    ECMWF 领域知识
-    └── skills/
-        ├── run-report.md        #    运行报告生成
-        ├── run-compare.md       #    运行镜像对比
-        └── update-params.md     #    更新参数表
+    ├── skills/
+    │   ├── run-report.md        #    运行报告生成
+    │   ├── run-compare.md       #    运行镜像对比
+    │   ├── update-params.md     #    更新参数表
+    │   ├── zpjh-weather.md      #    ZPJH 气象获取
+    │   └── china-upperair.md    #    中国区高空数据
+    └── agents/
+        ├── data-fetcher.md      #    数据获取 agent
+        └── aviation-briefer.md  #    航空气象简报 agent
 ```
 
 ### 核心流程

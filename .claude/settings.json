@@ -4,8 +4,14 @@
       "Bash(python ecmwf_aws_explorer.py*)",
       "Bash(python ecmwf_aws_explorer2md.py*)",
       "Bash(python ecmwf_mirror_compare.py*)",
+      "Bash(python scripts/zpjh_weather.py*)",
+      "Bash(python scripts/china_upperair.py*)",
       "Bash(pip install requests*)",
       "Bash(pip install rich*)",
+      "Bash(pip install xarray*)",
+      "Bash(pip install cfgrib*)",
+      "Bash(pip install netCDF4*)",
+      "Bash(conda install*)",
       "Bash(head -n *)",
       "Bash(wc -l *)"
     ]
