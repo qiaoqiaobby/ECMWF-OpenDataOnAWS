@@ -1,0 +1,123 @@
+# avmet · 航空气象垂直结构产品
+
+把原先两个独立脚本（时间-气压剖面图、T-logP 探空图）重设计为**一套统一风格**的分析工具：
+共享同一个数据/选址/主题底座，输出风格一致、互为补充的两张图。面向**个人 / 预报员自用**，数据用 Open-Meteo。
+
+| 工具 | 看什么 | 回答 |
+|---|---|---|
+| `avmet_xsection.py` 时间-气压剖面 | 固定地点、未来 N 小时垂直结构的**演变** (z, t) | 威胁出现在**哪个时间窗** |
+| `avmet_skewt.py` Skew-T 探空 | 固定地点、某一时刻的垂直**廓线快照** (z) + 热力学诊断 | 那一刻大气**是什么状态、有多不稳定** |
+
+用法上：先用剖面图圈出可疑时段，再对该时刻出一张探空图细诊断。
+
+---
+
+## 文件
+
+```
+avmet/
+├── avmet_core.py        共享核心：主题 THEME / 中文字体 / 选址 / Open-Meteo 取数
+├── avmet_xsection.py    时间-气压剖面（RH 填色 + 温度 + 垂直速度 + 风）
+├── avmet_skewt.py       MetPy 复杂版式 Skew-T（含 CAPE/CIN、hodograph、LI、SI 等）
+├── requirements.txt
+└── README.md
+```
+
+三个文件**放同一目录、从该目录运行**即可（两个工具都 `import avmet_core`）。
+
+## 安装与运行
+
+```bash
+pip install -r requirements.txt        # 只用剖面图可不装 metpy
+cd avmet
+
+# 剖面图：泸州云龙，未来 72 小时
+python avmet_xsection.py --location ZULZ --hours 72
+
+# 探空图：成都，某日 12Z（缺省取 3 天前，便于历史档可用）
+python avmet_skewt.py --location 成都 --date 2026-05-28 --hour 12 --save
+
+# 探空图切换 Skew-T 版式（默认 rotation=0 为 T-logP）
+python avmet_skewt.py --location ZUUU --rotation 45 --save
+```
+
+地点支持三种写法：城市名（联网地理编码）、**ICAO 四字码**（内置表，见 `avmet_core.ICAO`，已含 ZULZ、ZUUU、ZBAA 等）、或直接 `"纬度,经度"`。`--save` 存 PNG，`--no-show` 不弹窗。
+
+---
+
+## ⚠ 数据源关键注意事项（务必读）
+
+**1. 默认模式是 `gfs_seamless`，不是 ECMWF。** 原脚本默认走 best_match（在中国多半落到 ECMWF/区域模式）。
+本次为了补上你成品图里那条**垂直速度**，默认改用 GFS——因为在 Open-Meteo 上，气压层 `vertical_velocity`
+目前**只有 GFS025 / HRRR / GraphCast 等提供，ECMWF 这条腿当前是缺的**（官方 2025-10 的 issue 也确认 ECMWF 的
+vertical_velocity 现已下线）。代价是 GFS 气压层为 0.25°（~25 km），在中国地区分辨率/质量一般不及 ECMWF 或区域模式。
+
+- 剖面图需要垂直速度 → **建议保持默认 `gfs_seamless`**。
+- 探空图（LI/SI/CAPE 只需 T/Td/风/位势高度，**不需要垂直速度**）→ 想要更高质量廓线可加
+  `--model ecmwf_ifs`。
+- 两个工具都用同一模式时，跨视图数据最一致（同网格、同时次）；这也是默认两者都用 GFS 的原因。
+- 若 `--model` 选了不带垂直速度的模式，剖面图会**自动跳过**该层并在图例标注「当前模式无此要素」，不会报错。
+
+**2. 垂直速度的符号（会颠倒上升/下沉，最容易错的点）。**
+Open-Meteo 的 `vertical_velocity` 单位是 m/s。本工具内部统一约定**正 = 上升**，由
+`avmet_xsection.py` 顶部的开关控制：
+
+```python
+VV_POSITIVE_UP = True
+```
+
+**物理校验法**：出图后看一眼——上升（实线）区是否大体落在**高相对湿度（绿色）**区里。
+持续上升会致饱和成云，二者应大体重合；若发现系统性错开（上升落在干区），把开关改成 `False` 即可整体翻转。
+（合成数据自测时，上升实线正好压在绿色湿区上，符号方向正确。）
+
+**3. 露点缺测不再伪造。** 原 T-logP 脚本在露点缺测时用 `T-30` 兜底，会凭空画出极干层、污染稳定度计算。
+本版改为：缺测层先以 NaN 占位，绘图前用 `T-2`（接近饱和的保守值）回填**仅供 MetPy 计算**，并尽量剔除整层缺测，
+避免无声地造数。
+
+---
+
+## 两张图各画了什么
+
+**剖面图（avmet_xsection.py）**
+- 绿色填色：相对湿度 (%)
+- 红线：温度（实线 >0°C，虚线 <0°C，**加粗深红 = 0°C 层 / freezing level**，积冰判读关键）
+- 黑线：垂直速度（实线 ↑>0，虚线 ↓<0，m/s）— 本版新增
+- 风羽：各层风向风速（kt）
+- 可选 `--icing`：叠加积冰风险包络（高湿 ∩ −20…0°C 的过冷区，斜线阴影）
+
+**探空图（avmet_skewt.py）** — 版式参考 MetPy「Advanced Sounding With Complex Layout」，并按航空需求增强
+- 左：Skew-T（T / Td / **湿球温度 Tw** / 抬升气块路径，CAPE/CIN 阴影，LCL，0°C 与 −20°C 积冰带线，背景线，右侧风羽）
+- 右缘直接标注关键技能层：**0°C(FZL) / −20°C / LCL / LFC / EL**，并叠加 **飞行高度层 FL100/180/240/340** 参考线
+- 中（窄条）：**推断温度平流**（红=暖平流 WAA / 蓝=冷平流 CAA，单站由风随高度转向 + 热成风推得）
+- 右上：Hodograph（**按 AGL 高度分段着色** 0-3 红/3-6 绿/6-9 橙/9-12 青 + Bunkers RM/LM/MW）
+- 右下：三栏诊断面板
+  - 热力/不稳定：SBCAPE / SBCIN / MUCAPE / MLCAPE / **DCAPE** / **LI** / **SI** / K / TT
+  - 高度/水汽/积冰：LCL / **LFC** / **EL** / 0°C高度 / **−20°C高度** / **WBZ 湿球零度** / PW / **Sfc-3km 与 700-500 递减率**
+  - 动力/切变：0-1 / 0-3 / 0-6 km 整层切变、0-1 / 0-3 km SRH
+- 检测到 **地面≈冰点 + 上方暖层** 时给出冻雨/冰粒（严重积冰）告警
+
+> 本次相对上一版的全部新增、差距分析与“刻意不做”的清单，见 `CHANGES_探空增强说明.md`。
+> LI 抬升指数、SI 沙瓦特指数用 MetPy 原生 `lifted_index` / `showalter_index` 计算；越负越不稳定。
+>
+> 相对 SPC/SHARPpy 全要素探空，**刻意不做** STP / SARS / SHIP / EF 级龙卷概率 / Critical Angle /
+> Supercell Composite / Corfidi 等美国强对流-龙卷专用件——价值低且缺层易失效，详见说明文档。
+> 面板每一项都有 try/except 兜底，单项算不出显示 `N/A`，不会拖垮整图。
+
+---
+
+## 实测验证（2026-06-15，Win11 + Python 3.12 + NumPy 2.2.6 + MetPy 1.7.1）
+
+以下已在真实环境中联网测试通过：
+
+- ✅ `avmet_core.py` 自检通过（ICAO 查询 + 坐标解析）
+- ✅ `avmet_xsection.py --location ZULZ --hours 72` — 剖面图四层齐全（RH 精细 contourf + 温度 + 垂直速度 + 风羽），使用 scipy.ndimage.zoom 三次样条插值实现精细平滑
+- ✅ `avmet_skewt.py --location ZUUU` — 航空增强版探空图，Tw 廓线 / DCAPE / LFC / EL / 温度平流窄条 / FL 参考线 / 三栏面板 / Hodograph 分段着色全部正常
+- ✅ 默认 `--rotation 0`（T-logP），`--rotation 45` 切换 Skew-T 版式
+- 两个工具都依赖联网拉 Open-Meteo；首次运行确保网络可达 `api.open-meteo.com`。
+
+## 常见定制点
+
+- **加机场**：编辑 `avmet_core.ICAO` 字典，按 `"ICAO": (lat, lon, "中文名", "行政区")` 增行。
+- **改配色/字号**：改 `avmet_core.THEME`（含相对湿度填色分级 `rh_bounds` / `rh_colors`）。想要深色主题在此统一调整。
+- **改层次**：各工具顶部的 `LEVELS`（剖面顶到 200 hPa、探空顶到 100 hPa；层越多等值线越平滑，GFS025 支持到 10 hPa）。
+- **垂直速度等值线档位**：`avmet_xsection.VV_POS`（默认兼顾天气尺度 ~0.05 与对流尺度 >1 m/s）。

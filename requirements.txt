@@ -1,0 +1,10 @@
+# avmet 航空气象垂直结构产品 —— 依赖
+#
+# 剖面图 avmet_xsection.py 仅需： numpy + matplotlib
+# 探空图 avmet_skewt.py   额外需： metpy（会自动带入 pint / scipy / pandas / pooch）
+#
+# 安装： pip install -r requirements.txt
+
+numpy>=1.24
+matplotlib>=3.7
+metpy>=1.6        # 仅 avmet_skewt.py 需要；只用剖面图可不装
