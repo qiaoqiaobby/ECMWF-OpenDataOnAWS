@@ -34,7 +34,9 @@
 
 import sys
 import time
+import json
 import argparse
+import textwrap
 import datetime as _dt
 from pathlib import Path
 
@@ -48,6 +50,7 @@ from matplotlib.colors import to_rgba
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import route_cross_section as v1          # noqa: E402  (复用 v1 成熟逻辑)
+import route_advisor as adv               # noqa: E402  (高度层建议优化器)
 
 try:
     from scipy.ndimage import (zoom as _sp_zoom, uniform_filter as _sp_uniform,
@@ -378,8 +381,12 @@ def _upsample(fields, GH, dist, terrain, target_z=200, target_x=360):
     return np.tile(x_f, (GH_f.shape[0], 1)), GH_f, out
 
 
-def draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist, time_note,
-            out_png, route_title=None, actual_profile=None, icon=None):
+def compute_hazards(mats, cols, levels):
+    """在【原始网格】上算出全部诊断场, 供绘图与 route_advisor 共用。
+
+    细网格上采样只属于呈现层 —— 优化器必须在原始列上积分, 否则暴露里程会被
+    插值密度影响。turb_sev / ice_sev 是分级后的整数场, 与图上填色分档一一对应:
+    建议线若穿过图上的红块, 产品就自相矛盾了, 故二者必须同源。"""
     T, RH, WS, WD = mats["T"], mats["RH"], mats["WS"], mats["WD"]
     GH, CC = mats["GH"], mats["CC"]
     U, V = v1.wind_uv(WS, WD)
@@ -393,12 +400,67 @@ def draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist, time_note,
     VWS = vws_grid(U, V, GH)
     conv_flag, thermo_flag, gust_flag = column_flags(cols)
 
+    turb_sev = np.where(TP >= TP_UNSTABLE, 2.0,
+                        np.where(TP >= TP_MARGINAL, 1.0, 0.0))
+    turb_sev = np.where(np.isfinite(TP), turb_sev, np.nan)
+    ice_sev = np.zeros_like(score)
+    for i, b in enumerate(ICING_BINS):
+        ice_sev = np.where(score > b, float(i + 1), ice_sev)
+    ice_sev = np.where(np.isfinite(score), ice_sev, np.nan)
+
+    return {"score": score, "T": T, "TP": TP, "VWS": VWS, "U": U, "V": V,
+            "GH": GH, "gh": GH, "GH_mid": GH_mid, "gh_mid": GH_mid,
+            "turb_sev": turb_sev, "ice_sev": ice_sev,
+            "conv_flag": conv_flag, "thermo_flag": thermo_flag,
+            "gust_flag": gust_flag}
+
+
+def _option_lines(options, notes):
+    """方案对比文本块。对外只报分项暴露里程 —— 里程能直接对应处置动作,
+    合成分值不能, 故合成分只以相对增量出现且明确标注为"综合"。"""
+    out = []
+    for i, o in enumerate(options):
+        tag = L("主推荐", "PRIMARY") if o.get("primary") else L(f"备选{i}", f"ALT{i}")
+        ex = []
+        if o["turb_severe"] > 1:
+            ex.append(L(f"重颠簸 {o['turb_severe']:.0f} km",
+                        f"sev turb {o['turb_severe']:.0f} km"))
+        if o["turb_moderate"] > 1:
+            ex.append(L(f"颠簸 {o['turb_moderate']:.0f} km",
+                        f"turb {o['turb_moderate']:.0f} km"))
+        if o["icing_mod_plus"] > 1:
+            ex.append(L(f"中度以上积冰 {o['icing_mod_plus']:.0f} km",
+                        f"icing {o['icing_mod_plus']:.0f} km"))
+        body = "、".join(ex) if ex else L("无显著威胁暴露", "no significant exposure")
+        delta = "" if o.get("primary") or o.get("delta", 0) <= 0 else \
+            L(f"  (综合暴露 +{o['delta']:.0f})", f"  (+{o['delta']:.0f})")
+        out.append(f"{tag}  {o['label']}  —  {body}{delta}")
+    if options and options[0].get("reason"):
+        out.append(L(f"  依据: {options[0]['reason']}",
+                     f"  basis: {options[0]['reason']}"))
+    for n in (notes or [])[:2]:
+        out.append(f"  {L('注', 'note')}: {n}")
+    return out
+
+
+def draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist, time_note,
+            out_png, route_title=None, actual_profile=None, icon=None,
+            hz=None, options=None, notes=None, now_marker=None):
+    GH = mats["GH"]
+    if hz is None:
+        hz = compute_hazards(mats, cols, levels)
+    score, T, TP, VWS = hz["score"], hz["T"], hz["TP"], hz["VWS"]
+    U, V, GH_mid = hz["U"], hz["V"], hz["GH_mid"]
+    conv_flag, thermo_flag, gust_flag = (hz["conv_flag"], hz["thermo_flag"],
+                                         hz["gust_flag"])
+
     Xf, GHf, F = _upsample({"score": score, "T": T}, GH, dist, terrain)
     Xm, GHm, M = _upsample({"TP": TP, "VWS": VWS}, GH_mid, dist, terrain)
 
+    # 有建议时图更高: 顶部要留出方案对比文本块的位置
     fig, (ax, axf) = plt.subplots(
-        2, 1, figsize=(17, 8.2), height_ratios=[11, 1], sharex=True,
-        gridspec_kw={"hspace": 0.06})
+        2, 1, figsize=(17, 9.4 if options else 8.2), height_ratios=[11, 1],
+        sharex=True, gridspec_kw={"hspace": 0.06})
 
     # 三类威胁统一为柔和填色团块 + 细轮廓, 同色系深浅表示量级。
     # 透明度随量级递增: 轻档面积大, 压低它才不会盖过关键的重档。
@@ -452,12 +514,26 @@ def draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist, time_note,
              length=5.0, linewidth=0.5, color=C_BARB,
              barb_increments=dict(half=5, full=10, flag=50), zorder=7)
     ax.fill_between(dist, 0, terrain, color="0.45", zorder=8)
-    ax.plot(dist, v1.plan_profile(dist, terrain, v1.CRUISE_ALT_M,
-                                  v1.CLIMB_DIST_KM, v1.DESC_DIST_KM),
-            color=C_SIM, lw=2.4, zorder=9)
+    # 蓝=建议, 绿=事实。备选与主推荐同色相, 靠线型与线宽区分 (二次编码, 不引入新色相)
+    if options:
+        for o in reversed(options):          # 主推荐最后画, 压在备选之上
+            p = o.get("primary")
+            ax.plot(o["dist"], o["alt"], color=C_SIM, lw=2.6 if p else 1.3,
+                    ls="-" if p else (0, (5, 3)), alpha=1.0 if p else 0.8,
+                    zorder=9.1 if p else 9.0)
+    else:
+        ax.plot(dist, v1.plan_profile(dist, terrain, v1.CRUISE_ALT_M,
+                                      v1.CLIMB_DIST_KM, v1.DESC_DIST_KM),
+                color=C_SIM, lw=2.4, zorder=9)
     if actual_profile is not None:
         ax.plot(actual_profile[0], actual_profile[1], color=C_ACT, lw=2.6,
-                zorder=9)
+                zorder=9.2)
+    if now_marker is not None:
+        x_now, alt_now, nlab = now_marker
+        ax.axvline(x_now, color="0.25", lw=1.1, ls=(0, (4, 3)), zorder=9.3)
+        ax.plot([x_now], [alt_now], "o", color="0.15", ms=5, zorder=9.4)
+        ax.annotate(nlab, (x_now, alt_now), textcoords="offset points",
+                    xytext=(7, 9), fontsize=8, color="0.15", zorder=9.4)
 
     # --- 坐标轴 ---
     ax.set_ylim(0, Y_TOP_M)
@@ -515,8 +591,16 @@ def draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist, time_note,
         Patch(facecolor=C_SHEAR[1], label=L("切变 10", "Shear 10")),
         Patch(facecolor=C_SHEAR[2], label=L("切变 15", "Shear 15")),
         Line2D([], [], color=C_ISO, lw=1.4, label="0 / -20°C"),
-        Line2D([], [], color=C_SIM, lw=2.4, label=L("模拟航线", "Simulated")),
     ]
+    if options:
+        handles.append(Line2D([], [], color=C_SIM, lw=2.6,
+                              label=L("建议高度 (主)", "Advised (primary)")))
+        if len(options) > 1:
+            handles.append(Line2D([], [], color=C_SIM, lw=1.3, ls=(0, (5, 3)),
+                                  label=L("备选", "Alternative")))
+    else:
+        handles.append(Line2D([], [], color=C_SIM, lw=2.4,
+                              label=L("模拟航线", "Simulated")))
     if actual_profile is not None:
         handles.append(Line2D([], [], color=C_ACT, lw=2.6,
                               label=L("实际高度 (ADS-B)", "Actual (ADS-B)")))
@@ -535,18 +619,34 @@ def draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist, time_note,
           f"Route Hazard Cross-Section  {rt}   GFS 0.25°   {time_note}"),
         fontsize=12, y=0.985)
 
-    axf.set_xlabel(
-        L("积冰为温湿代理 (无云中液态水含量), -15°C 以下对冰晶云会虚警; "
-          "Ri/切变阈值为通用值, 未经本场 PIREP/QAR 回标, 且受层距限制; "
-          "Ri 与切变由平滑后的温度/风/高度场求梯度 (等效约 1 km 厚层), "
-          "颠簸区为层内包络 (窗口内取最不稳定值), 表示该区域内存在颠簸层而非每点均颠簸; "
-          f"对流标记 实心=CAPE>{CONV_CAPE:.0f} ∩ CIN<{CONV_CIN:.0f} ∩ "
-          f"LI<{CONV_LI:.0f} ∩ w{VV_LEVEL}hPa>{CONV_VV_MS} m/s, 空心=前三项满足但无强上升",
-          "Icing is a T/RH proxy (no LWC); Ri & shear thresholds not locally "
-          "calibrated; Ri/shear smoothed 3x3; hollow marker = thermodynamics only"),
-        fontsize=7, color="0.35", labelpad=8)
-
-    plt.tight_layout()
+    foot = L(
+        "积冰为温湿代理 (无云中液态水含量), -15°C 以下对冰晶云会虚警; "
+        "Ri/切变阈值为通用值, 未经本场 PIREP/QAR 回标, 且受层距限制; "
+        "颠簸区为层内包络 (窗口内取最不稳定值), 表示该区域内存在颠簸层而非每点均颠簸; "
+        f"对流标记 实心=CAPE>{CONV_CAPE:.0f} ∩ CIN<{CONV_CIN:.0f} ∩ "
+        f"LI<{CONV_LI:.0f} ∩ w{VV_LEVEL}hPa>{CONV_VV_MS} m/s, 空心=前三项满足但无强上升",
+        "Icing is a T/RH proxy (no LWC); Ri & shear thresholds not locally "
+        "calibrated; hollow marker = thermodynamics only")
+    if options:
+        foot += L("; 建议基于单一模式确定性预报, 未含多模式一致性; "
+                  "高度层为中国米制 RVSM, 仅适用于境内航段; "
+                  "下限为地形+600 m 余度, 非航图 MEA",
+                  "; single-model deterministic forecast; China metric RVSM levels; "
+                  "floor = terrain+600 m, not MEA")
+    if options:
+        # twinx 会让 tight_layout 的 rect 失效 (实测顶部仍被占满), 故显式布局:
+        # 顶部留给标题/方案块/图例, 底部留给横轴标签与脚注
+        fig.subplots_adjust(left=0.045, right=0.952, top=0.79, bottom=0.185,
+                            hspace=0.06)
+        for i, line in enumerate(_option_lines(options, notes)):
+            fig.text(0.010, 0.957 - i * 0.019, line, fontsize=8.6,
+                     color="0.12" if i == 0 else "0.38")
+        for i, line in enumerate(textwrap.wrap(foot, width=112)[:3]):
+            fig.text(0.5, 0.052 - i * 0.017, line, fontsize=7, color="0.4",
+                     ha="center")
+    else:
+        axf.set_xlabel(foot, fontsize=7, color="0.35", labelpad=8)
+        plt.tight_layout()
     fig.savefig(out_png, dpi=150)
     plt.close(fig)
     print(f"Saved: {out_png}")
@@ -661,12 +761,29 @@ def selftest(out_png=IDE_SELFTEST_OUTPUT_FILE):
 # ======================================================================
 # 6. main
 # ======================================================================
+INFLIGHT_MAX_AGE_MIN = 45      # 末报文距今超过该值即视为已落地
+PROJ_MATCH_KM = 60.0           # ADS-B 点投影到计划航路轴的最大容许偏离
+PLAN_DIR = PROJECT_DIR / "plans"
+# 复盘模式取的是已飞航班的过去时段数据, 内容不再变化, 没有理由沿用 1 小时 TTL
+# 每次重取 —— 这既拖慢复盘也是 API 配额的主要浪费来源
+CACHE_TTL_ARCHIVE_S = 30 * 86400
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description="航路威胁剖面 V2 (积冰/颠簸/风切变)")
     ap.add_argument("input", nargs="?", type=Path, default=IDE_INPUT_FILE,
                     help=f"ADS-B 轨迹 CSV 或导航点文件; 默认 {IDE_INPUT_FILE}")
     ap.add_argument("--waypoints", type=Path, default=IDE_WAYPOINTS_FILE,
-                    help="ADS-B 模式下用于横轴标注的导航点文件")
+                    help="导航点文件 (飞行中场景必需: 剩余航段几何取自它)")
+    ap.add_argument("--mode", choices=["plan", "inflight", "review"],
+                    help="场景; 缺省按输入自动判定")
+    ap.add_argument("--dep", help="起飞前场景的离场时刻 ISO, 如 2026-08-04T13:15Z")
+    ap.add_argument("--gs", type=float, default=450.0, help="假定地速 kt")
+    ap.add_argument("--now", help="飞行中场景演示用: 把 ADS-B 截断到该 ISO 时刻")
+    ap.add_argument("--aircraft", default="b738", choices=sorted(adv.AIRCRAFT),
+                    help="机型档 (升限/巡航带/爬降梯度)")
+    ap.add_argument("--options", type=int, default=0,
+                    help="建议条数; 0 = 按场景默认 (起飞前 3, 其余 1)")
     ap.add_argument("--icon", action="store_true",
                     help="叠加 ICON 对流云顶/云底 (额外一次 API 请求)")
     ap.add_argument("--selftest", action="store_true", help="离线自测, 不请求 API")
@@ -675,118 +792,320 @@ def parse_args(argv=None):
     return ap.parse_args(argv)
 
 
+def _parse_iso(s):
+    """接受 ...Z / ...+00:00 / 无时区 (按 UTC 解释)"""
+    t = _dt.datetime.fromisoformat(str(s).strip().replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=_dt.timezone.utc)
+
+
+def _now():
+    return _dt.datetime.now(_dt.timezone.utc)
+
+
+def _bearing(lat1, lon1, lat2, lon2):
+    """大圆起始真航线角, 用于选东向/西向高度层集"""
+    p1, p2 = np.radians([lat1, lat2])
+    dl = np.radians(lon2 - lon1)
+    return float((np.degrees(np.arctan2(
+        np.sin(dl) * np.cos(p2),
+        np.cos(p1) * np.sin(p2) - np.sin(p1) * np.cos(p2) * np.cos(dl))) + 360)
+        % 360)
+
+
+def _forecast_days(last_dt):
+    """[R2] 覆盖到 last_dt 所需的预报天数; 写死 2 会让 --dep 指定后天时缺数据"""
+    days = (last_dt.date() - _now().date()).days
+    return int(max(2, min(16, days + 2)))
+
+
+def project_track(track, r_lat, r_lon):
+    """把 ADS-B 轨迹投影到计划航路轴: 逐航路列取最近的轨迹点。
+    返回 (偏离 km, 过点 epoch, 高度 m) 三条与航路列同长的序列。"""
+    t_lat = np.array([p["lat"] for p in track])
+    t_lon = np.array([p["lon"] for p in track])
+    t_ep = np.array([p["t"] for p in track], float)
+    t_al = np.array([p["alt_m"] for p in track], float)
+    n = len(r_lat)
+    dmin, ep, al = np.empty(n), np.empty(n), np.empty(n)
+    for j in range(n):
+        d = v1.haversine_km(r_lat[j], r_lon[j], t_lat, t_lon)
+        k = int(np.argmin(d))
+        dmin[j], ep[j], al[j] = d[k], t_ep[k], t_al[k]
+    return dmin, ep, al
+
+
+def save_plan(route_key, dep_dt, opts, notes, meta):
+    """[I4] 场景①落盘, 供事后作真·事前对照 (只存数字, 不存图)"""
+    PLAN_DIR.mkdir(exist_ok=True)
+    fp = PLAN_DIR / f"route_plan_{route_key}_{dep_dt.date().isoformat()}.json"
+    body = {"route": route_key, "dep_utc": dep_dt.isoformat(),
+            "generated_utc": _now().isoformat(), "notes": notes, "meta": meta,
+            "options": [{k: o[k] for k in
+                         ("label", "levels", "score", "turb_severe",
+                          "turb_moderate", "icing_mod_plus", "reason")}
+                        for o in opts]}
+    with open(fp, "w", encoding="utf-8") as f:
+        json.dump(body, f, ensure_ascii=False, indent=1)
+    print(f"[plan] 已落盘事前计划: {fp}")
+
+
+def load_plan(route_key, flight_date):
+    fp = PLAN_DIR / f"route_plan_{route_key}_{flight_date.isoformat()}.json"
+    if not fp.is_file():
+        return None
+    with open(fp, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def _time_params_for(track_dates, use_hist):
     d0, d1 = track_dates
     if use_hist:
         return {"start_date": d0.isoformat(), "end_date": d1.isoformat(),
                 "models": "gfs_seamless"}, HIST_URL, "v2hist"
-    age = (_dt.datetime.now(_dt.timezone.utc).date() - d1).days
+    age = (_now().date() - d1).days
     return ({"past_days": max(0, min(age + 2, 92)), "forecast_days": 2,
              "models": "ncep_gfs_seamless"}, GFS_URL, "v2fc")
 
 
-def run_adsb(args):
-    track = v1.parse_adsb_track(args.input)
-    callsign = track[0]["callsign"] or "ADS-B"
-    dist, lats, lons, s_epochs, full = v1.build_track_samples(
-        track, SAMPLE_STEP_KM)
-    print(f"航迹总长 {dist[-1]:.0f} km, 气象采样 {len(dist)} 点")
-
-    d0 = _dt.datetime.fromtimestamp(track[0]["t"], _dt.timezone.utc).date()
-    d1 = _dt.datetime.fromtimestamp(track[-1]["t"], _dt.timezone.utc).date()
-    age = (_dt.datetime.now(_dt.timezone.utc).date() - d1).days
-    tp, url, tag = _time_params_for((d0, d1), age >= v1.HIST_MIN_AGE_D)
-    if url is HIST_URL:
-        print(f"[V2] 航班日期 {d0} 距今 {age} 天, 使用历史预报存档 API")
-
+def _prepare(lats, lons, epochs, tp, url, tag, label):
+    """取数 -> 单位断言 -> 时间对齐 -> 矩阵 -> 地形掩蔽 -> 诊断场 (三场景共用)"""
     data = fetch_all(lats, lons, tp, url, tag)
-    levels_probe = [lv for lv in ALL_LEVELS
-                    if f"geopotential_height_{lv}hPa" in data[0]["hourly"]]
-    assert_units_v2(data, levels_probe)
-
-    idx, used = v1.actual_time_indices(data[0]["hourly"]["time"], s_epochs)
-    print(f"[V2] 按实际过点时刻取数, 覆盖时次: {used}")
-
+    probe = [lv for lv in ALL_LEVELS
+             if f"geopotential_height_{lv}hPa" in data[0]["hourly"]]
+    assert_units_v2(data, probe)
+    idx, used = v1.actual_time_indices(data[0]["hourly"]["time"], epochs)
+    print(f"[{label}] 覆盖时次: {used}")
     levels, mats, cols = build_matrices_v2(data, idx)
     print(f"有效气压层 {len(levels)} 层: {levels[0]}-{levels[-1]} hPa")
-
     terrain = v1.fetch_terrain(lats, lons)
     mats = v1.mask_subterrain(mats, terrain)
     mats["CC"] = np.where(mats["GH"] < terrain[None, :], np.nan, mats["CC"])
+    hz = compute_hazards(mats, cols, levels)
+    return idx, used, levels, mats, cols, terrain, hz
 
-    icon = None
-    if args.icon:
-        resp = fetch_icon(lats, lons, tp)
-        if resp:
-            icon = {k: np.array([_grab(p["hourly"], f"convective_cloud_{k}",
-                                       int(idx[j])) for j, p in enumerate(resp)])
-                    for k in ("top", "base")}
+
+def _icon_for(args, lats, lons, tp, idx):
+    if not args.icon:
+        return None
+    resp = fetch_icon(lats, lons, tp)
+    if not resp:
+        return None
+    return {k: np.array([_grab(p["hourly"], f"convective_cloud_{k}", int(idx[j]))
+                         for j, p in enumerate(resp)]) for k in ("top", "base")}
+
+
+def _advise(args, dist, terrain, hz, lats, lons, n_default, start=None):
+    """调用优化器; 对流告警并入 notes ([I2] 高度调整不可规避, 必须单独说明)"""
+    n = args.options if args.options > 0 else n_default
+    opts, notes = adv.recommend(
+        dist, terrain, hz, _bearing(lats[0], lons[0], lats[-1], lons[-1]),
+        float(terrain[0]), float(terrain[-1]), aircraft=args.aircraft,
+        n_options=n, start=start)
+    warn = adv.convective_warning(dist, hz["conv_flag"], hz["thermo_flag"])
+    if warn:
+        notes.insert(0, warn)
+    print(f"[建议] 主推荐 {opts[0]['label']}: {opts[0].get('reason', '')}")
+    for o in opts[1:]:
+        print(f"       备选 {o['label']} (综合暴露 +{o['delta']:.0f})")
+    for nt in notes:
+        print(f"       注: {nt}")
+    return opts, notes
+
+
+def _route_key(wpts):
+    return f"{wpts[0]['code']}-{wpts[-1]['code']}"
+
+
+# ---------------------------------------------------------------- 场景①
+def run_plan(args):
+    wp_file = args.waypoints if v1.is_adsb_csv(args.input) else args.input
+    wpts = v1.parse_waypoint_table(wp_file)
+    print(f"[plan] 导航点 {len(wpts)} 个: {wpts[0]['code']} -> {wpts[-1]['code']}")
+    dist, lats, lons, wp_dist = v1.build_route_samples(wpts, SAMPLE_STEP_KM)
+
+    dep = (_parse_iso(args.dep) if args.dep else
+           (_now() + _dt.timedelta(hours=1)).replace(minute=0, second=0,
+                                                     microsecond=0))
+    gs_kmh = args.gs * 1.852
+    hrs = dist / gs_kmh
+    # [R1] ETO 合成绝对 epoch 后交给 actual_time_indices; 按小时数对齐会在跨日时错取
+    epochs = dep.timestamp() + hrs * 3600.0
+    arrive = dep + _dt.timedelta(hours=float(hrs[-1]))
+    print(f"[plan] 航路 {dist[-1]:.0f} km / {len(dist)} 点, "
+          f"离场 {dep:%Y-%m-%d %H:%M}Z, 预计到达 {arrive:%H:%M}Z "
+          f"(GS {args.gs:.0f}kt)")
+
+    tp = {"forecast_days": _forecast_days(arrive), "models": "ncep_gfs_seamless"}
+    if dep < _now():
+        tp["past_days"] = int(min(92, (_now().date() - dep.date()).days + 1))
+    idx, used, levels, mats, cols, terrain, hz = _prepare(
+        lats, lons, epochs, tp, GFS_URL, "v2plan", "ETO 时刻取数")
+
+    opts, notes = _advise(args, dist, terrain, hz, lats, lons, 3)
+    save_plan(_route_key(wpts), dep, opts, notes,
+              {"gs_kt": args.gs, "aircraft": args.aircraft,
+               "wx_times": [used[0], used[-1]]})
+
+    draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist,
+            f"DEP {dep:%m-%d %H:%M}Z  ETO {used[0][11:]}-{used[-1][11:]}Z  "
+            f"GS {args.gs:.0f}kt  retrieved {_now():%m-%d %H:%M}Z",
+            args.output or IDE_OUTPUT_FILE,
+            route_title=f"{_route_key(wpts)}  {L('起飞前计划', 'PRE-FLIGHT')}",
+            icon=_icon_for(args, lats, lons, tp, idx), hz=hz,
+            options=opts, notes=notes)
+
+
+# ---------------------------------------------------------------- 场景②
+def run_inflight(args):
+    track = v1.parse_adsb_track(args.input)
+    if args.now:
+        cut = _parse_iso(args.now)
+        track = [p for p in track if p["t"] <= cut.timestamp()]
+        if len(track) < 10:
+            raise RuntimeError(f"--now {args.now} 之前的空中报文不足 10 个")
+        print(f"[inflight] 演示: ADS-B 截断至 {cut:%Y-%m-%d %H:%M}Z, "
+              f"余 {len(track)} 点")
+    # 参考时刻取【末报文时刻】而非墙钟时间: 位置来自末报文, 若用墙钟推算剩余航段,
+    # 等于假设飞机在数据延迟期间原地不动, 前后不自洽。数据延迟另行标注。
+    now_dt = _dt.datetime.fromtimestamp(track[-1]["t"], _dt.timezone.utc)
+    lag_min = (_now() - now_dt).total_seconds() / 60.0
+    if lag_min > 2:
+        print(f"[inflight] ADS-B 数据延迟 {lag_min:.0f} min "
+              f"(末报文 {now_dt:%H:%M}Z), 建议按该时刻的位置给出")
+    if not (args.waypoints and args.waypoints.is_file()):
+        raise FileNotFoundError(
+            "飞行中场景需要导航点文件: 剩余航段的几何取自计划航路 (--waypoints)")
+    wpts = v1.parse_waypoint_table(args.waypoints)
+    dist, lats, lons, wp_dist = v1.build_route_samples(wpts, SAMPLE_STEP_KM)
+
+    # [I3] 统一到计划航路距离轴: 已飞段由 ADS-B 投影得到, 剩余段几何天然存在。
+    # 当前位置取【最后一个报文】的投影, 而不是"匹配上的最远列" —— 离场爬升段
+    # 飞机常在 SID 上背离航路, 后者会把当前高度取成航路起点附近的低空值。
+    dmin, ep, al = project_track(track, lats, lons)
+    d_last = v1.haversine_km(track[-1]["lat"], track[-1]["lon"],
+                             np.asarray(lats, float), np.asarray(lons, float))
+    j_now = int(np.argmin(d_last))
+    x_now, alt_now = float(dist[j_now]), float(track[-1]["alt_m"])
+    if d_last[j_now] > PROJ_MATCH_KM:
+        raise RuntimeError(
+            f"当前位置距该航路最近点 {d_last[j_now]:.0f} km, 超过 "
+            f"{PROJ_MATCH_KM:.0f} km —— 请检查是否配错了航路文件")
+    flown = (dmin <= PROJ_MATCH_KM) & (ep <= now_dt.timestamp() + 60)
+    flown[j_now + 1:] = False           # 当前位置之后一律按未飞处理
+
+    k = min(6, len(track))
+    seg = float(v1.haversine_km(track[-k]["lat"], track[-k]["lon"],
+                                track[-1]["lat"], track[-1]["lon"]))
+    dt_h = max(1e-6, (track[-1]["t"] - track[-k]["t"]) / 3600.0)
+    gs_kmh = seg / dt_h if seg > 1.0 else args.gs * 1.852
+    print(f"[inflight] 当前 {x_now:.0f} km / {alt_now:.0f} m @ {now_dt:%H:%M}Z, "
+          f"实测地速 {gs_kmh / 1.852:.0f} kt, 剩余 {dist[-1] - x_now:.0f} km")
+
+    epochs = np.where(flown, ep,
+                      now_dt.timestamp() + (dist - x_now) / gs_kmh * 3600.0)
+    t0 = _dt.datetime.fromtimestamp(float(epochs[0]), _dt.timezone.utc)
+    t1 = _dt.datetime.fromtimestamp(float(epochs[-1]), _dt.timezone.utc)
+    tp = {"past_days": int(min(92, max(1, (_now().date() - t0.date()).days + 1))),
+          "forecast_days": _forecast_days(t1),
+          "models": "ncep_gfs_seamless"}
+    idx, used, levels, mats, cols, terrain, hz = _prepare(
+        lats, lons, epochs, tp, GFS_URL, "v2infl", "已飞实际+剩余推算")
+
+    opts, notes = _advise(args, dist, terrain, hz, lats, lons, 1,
+                          start=(x_now, alt_now))
+    cs = track[0].get("callsign") or "ADS-B"
+    draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist,
+            f"POS {now_dt:%m-%d %H:%M}Z"
+            + (f" (+{lag_min:.0f}min lag)" if lag_min > 2 else "")
+            + f"  GS {gs_kmh / 1.852:.0f}kt  retrieved {_now():%m-%d %H:%M}Z",
+            args.output or IDE_OUTPUT_FILE,
+            route_title=f"{cs}  {L('飞行中', 'IN-FLIGHT')} ({t1.date()})",
+            # 已飞段不足两列时不画退化线段, 免得图例出现一条看不见的绿线
+            actual_profile=((dist[:j_now + 1], al[:j_now + 1])
+                            if j_now >= 1 else None),
+            icon=_icon_for(args, lats, lons, tp, idx), hz=hz,
+            options=opts, notes=notes,
+            now_marker=(x_now, alt_now,
+                        L(f"当前 {alt_now:.0f}m {now_dt:%H:%M}Z",
+                          f"now {alt_now:.0f}m")))
+
+
+# ---------------------------------------------------------------- 场景③
+def run_review(args):
+    if v1.CACHE_TTL_S > 0:              # --no-cache 时不覆盖
+        v1.CACHE_TTL_S = CACHE_TTL_ARCHIVE_S
+    track = v1.parse_adsb_track(args.input)
+    cs = track[0]["callsign"] or "ADS-B"
+    dist, lats, lons, s_epochs, full = v1.build_track_samples(
+        track, SAMPLE_STEP_KM)
+    print(f"[review] 航迹总长 {dist[-1]:.0f} km, 气象采样 {len(dist)} 点")
+
+    d0 = _dt.datetime.fromtimestamp(track[0]["t"], _dt.timezone.utc).date()
+    d1 = _dt.datetime.fromtimestamp(track[-1]["t"], _dt.timezone.utc).date()
+    age = (_now().date() - d1).days
+    tp, url, tag = _time_params_for((d0, d1), age >= v1.HIST_MIN_AGE_D)
+    if url is HIST_URL:
+        print(f"[review] 航班日期 {d0} 距今 {age} 天, 使用历史预报存档 API")
+    idx, used, levels, mats, cols, terrain, hz = _prepare(
+        lats, lons, s_epochs, tp, url, tag, "实际过点时刻取数")
+
+    opts, notes = _advise(args, dist, terrain, hz, lats, lons, 1)
+    opts[0]["label"] += L(" (事后最优)", " (hindsight)")
+
+    # [R9] 实际航迹暴露量: 把 ADS-B 高度代入同一积分
+    act = adv.exposure_of(np.interp(dist, full["cum"], full["alt"]), dist, hz)
+    notes.append(L(
+        f"实际飞行: 重颠簸 {act['turb_severe']:.0f} km、"
+        f"颠簸 {act['turb_moderate']:.0f} km、"
+        f"中度以上积冰 {act['icing_mod_plus']:.0f} km (综合 {act['score']:.0f})",
+        f"actual exposure: {act['score']:.0f}"))
+
+    wpts = None
+    if args.waypoints and args.waypoints.is_file():
+        wpts = v1.parse_waypoint_table(args.waypoints)
+        # [I4] 事前计划对照只比数字: 两者距离轴不同源, 叠线是几何谎言
+        pre = load_plan(_route_key(wpts), d0)
+        if pre and pre.get("options"):
+            p0 = pre["options"][0]
+            notes.append(L(
+                f"事前计划 ({pre['generated_utc'][:16]}Z 生成) {p0['label']}: "
+                f"综合 {p0['score']:.0f} —— 与实际非同一距离轴, 仅作数字对照",
+                f"pre-flight plan {p0['label']}: {p0['score']:.0f}"))
 
     t_off, t_on = track[0]["utc"][11:16], track[-1]["utc"][11:16]
-    wp_ticks = []
-    if args.waypoints and args.waypoints.is_file():
-        wfile = v1.parse_waypoint_table(args.waypoints)
-        wp_ticks = v1.match_waypoints_to_track(wfile, full["cum"], full["lat"],
-                                               full["lon"], v1.WP_MATCH_KM)
-    # 起降点与首末导航点常是同一处, 各画一个刻度必然叠字, 合并成一条
+    wp_ticks = (v1.match_waypoints_to_track(wpts, full["cum"], full["lat"],
+                                            full["lon"], v1.WP_MATCH_KM)
+                if wpts else [])
     end = float(dist[-1])
     head = L(f"起飞{t_off}Z", f"T/O {t_off}Z")
     tail = L(f"末报{t_on}Z", f"last {t_on}Z")
     if wp_ticks and wp_ticks[0][0] < 20:
-        head = f"{wp_ticks[0][1]} {head}"
-        wp_ticks = wp_ticks[1:]
+        head, wp_ticks = f"{wp_ticks[0][1]} {head}", wp_ticks[1:]
     if wp_ticks and end - wp_ticks[-1][0] < 20:
-        tail = f"{wp_ticks[-1][1]} {tail}"
-        wp_ticks = wp_ticks[:-1]
+        tail, wp_ticks = f"{wp_ticks[-1][1]} {tail}", wp_ticks[:-1]
     ticks = [(0.0, head)] + wp_ticks + [(end, tail)]
-    tick_wpts = [{"code": c, "name": c, "lat": 0, "lon": 0} for _, c in ticks]
 
-    retrieved = _dt.datetime.now(_dt.timezone.utc).strftime("%m-%d %H:%MZ")
-    draw_v2(dist, levels, mats, cols, terrain, tick_wpts,
+    draw_v2(dist, levels, mats, cols, terrain,
+            [{"code": c, "name": c, "lat": 0, "lon": 0} for _, c in ticks],
             np.array([d for d, _ in ticks]),
-            f"ATO {t_off}-{t_on}Z (ADS-B) retrieved {retrieved}",
+            f"ATO {t_off}-{t_on}Z (ADS-B)  retrieved {_now():%m-%d %H:%M}Z",
             args.output or IDE_OUTPUT_FILE,
-            route_title=f"{callsign}  {d0} (ADS-B)",
-            actual_profile=(full["cum"], full["alt"]), icon=icon)
+            route_title=f"{cs}  {d0} {L('飞行后复盘', 'POST-FLIGHT')}",
+            actual_profile=(full["cum"], full["alt"]),
+            icon=_icon_for(args, lats, lons, tp, idx), hz=hz,
+            options=opts, notes=notes)
 
 
-def run_waypoints(args):
-    wpts = v1.parse_waypoint_table(args.input)
-    print(f"导航点 {len(wpts)} 个: {wpts[0]['code']} -> {wpts[-1]['code']}")
-    dist, lats, lons, wp_dist = v1.build_route_samples(wpts, SAMPLE_STEP_KM)
-    print(f"航路总长 {dist[-1]:.0f} km, 采样 {len(dist)} 点")
-
-    tp = {"forecast_days": 2, "models": "ncep_gfs_seamless"}
-    data = fetch_all(lats, lons, tp, GFS_URL, "v2fc")
-    levels_probe = [lv for lv in ALL_LEVELS
-                    if f"geopotential_height_{lv}hPa" in data[0]["hourly"]]
-    assert_units_v2(data, levels_probe)
-
-    idx, used = v1.eto_time_indices(data[0]["hourly"]["time"], dist,
-                                   v1.DEP_HOUR_UTC, v1.GROUND_SPEED_KT)
-    print(f"[V2] ETO 时间滞后取数, 覆盖时次: {used}")
-
-    levels, mats, cols = build_matrices_v2(data, idx)
-    print(f"有效气压层 {len(levels)} 层: {levels[0]}-{levels[-1]} hPa")
-
-    terrain = v1.fetch_terrain(lats, lons)
-    mats = v1.mask_subterrain(mats, terrain)
-    mats["CC"] = np.where(mats["GH"] < terrain[None, :], np.nan, mats["CC"])
-
-    icon = None
-    if args.icon:
-        resp = fetch_icon(lats, lons, tp)
-        if resp:
-            icon = {k: np.array([_grab(p["hourly"], f"convective_cloud_{k}",
-                                       int(idx[j])) for j, p in enumerate(resp)])
-                    for k in ("top", "base")}
-
-    retrieved = _dt.datetime.now(_dt.timezone.utc).strftime("%m-%d %H:%MZ")
-    draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist,
-            f"ETO {used[0][11:]}-{used[-1][11:]}Z "
-            f"(dep {v1.DEP_HOUR_UTC:.0f}Z, GS {v1.GROUND_SPEED_KT:.0f}kt) "
-            f"retrieved {retrieved}",
-            args.output or IDE_OUTPUT_FILE, icon=icon)
+def detect_mode(args):
+    """非 ADS-B 输入 -> plan; 末报文新鲜且仍在空中 -> inflight; 其余 -> review"""
+    if not v1.is_adsb_csv(args.input):
+        return "plan"
+    if args.now:
+        return "inflight"
+    track = v1.parse_adsb_track(args.input)
+    age_min = (_now().timestamp() - track[-1]["t"]) / 60.0
+    return "inflight" if (0 <= age_min <= INFLIGHT_MAX_AGE_MIN
+                          and track[-1]["alt_m"] > 300) else "review"
 
 
 def main(argv=None):
@@ -798,10 +1117,10 @@ def main(argv=None):
         v1.CACHE_TTL_S = -1
     if not args.input.is_file():
         raise FileNotFoundError(f"输入文件不存在: {args.input}")
-    if v1.is_adsb_csv(args.input):
-        run_adsb(args)
-    else:
-        run_waypoints(args)
+    mode = args.mode or detect_mode(args)
+    print(f"=== 场景: {mode} ===")
+    {"plan": run_plan, "inflight": run_inflight,
+     "review": run_review}[mode](args)
 
 
 if __name__ == "__main__":
