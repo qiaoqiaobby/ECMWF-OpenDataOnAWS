@@ -8,6 +8,7 @@ ecmwf_mirror_compare_*.md
 *_xsection_*.png
 era5_*.png
 tlogp_*.png
+route_cross_section*.png
 
 # 下载的数据缓存
 zpjh_data/
@@ -15,6 +16,7 @@ china_pl_data/
 era5_data/
 download/
 docs
+.om_cache/
 
 # Python
 __pycache__/
