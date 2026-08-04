@@ -6,28 +6,29 @@
 
 ## 已完成
 
-### 2026-08-04 — inflight SID 未汇合投影 [I5]
+### 2026-08-04 — inflight SID 未汇合：实际 + 计划剖面 [I5]
 
-**问题**：`MU9658_410185e9.csv` 等样本在离场 SID 上时，机位最近邻塌到计划轴 VHHH@0 km，图上出现「机场坐标处高度已 3500 m」、绿线不画的观感；易被误判为未使用 `waypoints_VHHH_ZPPP.csv`（实际已使用）。
+**问题**：`MU9658_410185e9.csv` 离场 SID 上时，机位最近邻塌到计划轴 VHHH@0 km；首刀只修了绿线（实际），蓝线（计划/建议）仍从 VHHH@0 重画整段爬升，与「当前位置起剩余计划」语义不符。
 
 **修改点**（`scripts/route_cross_section_V2.py`）：
 
 | 项 | 说明 |
 |----|------|
 | 常量 `JOIN_RESID_KM=15` / `JOIN_NEAR_X_KM=100` | 起飞端窗口内且残差过大 → 判定 SID 未汇合 |
-| `_along_track_km()` | ADS-B 沿迹累积距离 |
-| `_sid_not_joined()` | 未汇合判定（中段旁偏不走此分支） |
-| `run_inflight` 分支 | 未汇合：不钉计划轴 0 为「当前进度」；`flown` 全假；机位标记用沿迹里程 +「SID未汇合/残差」文案；绿线画沿迹高度（横轴截断在起飞端窗口）；剩余威胁/建议仍自计划起点、当前高度推算；notes 明示绿线非计划进度 |
-| 已汇合且 `j_now==0` | 仍画沿迹绿线，避免刚离地时绿线消失 |
+| `_along_track_km()` / `_sid_not_joined()` | 沿迹距离与未汇合判定 |
+| `_pin_profile_start()` | 建议剖面前端钉死 `(x_now, alt_now)`，避免 searchsorted 跳列留缝 |
+| **实际（绿）** | 未汇合：沿迹高度；机位标「SID未汇合/残差」 |
+| **计划/建议（蓝）** | 未汇合：`start=(沿迹代理里程, alt_now)`，自当前机位起画剩余爬升+巡航+下降，**不再从 VHHH@0 重画**；已汇合同理从投影机位起 |
+| 气象底图 | 仍沿完整 waypoints 计划轴取数；未汇合时 epoch 钳到 ≥ now |
+| notes | 明示绿=沿迹、蓝=自当前位置剩余建议 |
 
-**未做（下一步）**：预计汇合点估计、把 `x_now` 放到汇合点后再裁剩余段；SID 点写入航点表（班次相关，不作为通用解）。
+**未做（下一步）**：预计汇合点（真正计划轴 `x_now`）估计；SID 点入航点表（班次相关，非通用解）。
 
-**验证**（2026-08-04 已跑通）：
+**验证**：
 
-- [x] `python scripts/route_cross_section_V2.py data/input/MU9658_410185e9.csv --mode inflight -o route_v2_inflight.png`（exit 0，全 cache 命中）
-- [x] 日志：`SID/未汇合: 距计划轴 32 km … 沿迹 44 km @ 3589 m; 不钉计划轴 0 km`
-- [x] 离线断言：`_sid_not_joined(31.6, 0)` 真；残差小/中段旁偏为假；`_along_track_km` 末点 > 20 km
-- [x] 横轴计划航路几何未改（仍用 waypoints 采样）
+- [x] 离线：`_sid_not_joined(31.6, 0)`；`recommend(start=marker)` 时 `dist0≈marker`、`alt0=alt_now`
+- [x] 出图：日志 `蓝线/建议自 44 km 起`，`当前 44 km / 3589 m`，剩余 1356 km
+- [x] 全 cache 命中，exit 0
 
 ## 进行中
 
@@ -35,9 +36,9 @@
 
 ## 待办
 
-- [ ] inflight：SID 汇合点估计后的 `x_now` 与 ETO 修正（第二刀）
+- [ ] inflight：SID 汇合点估计后的真计划轴 `x_now` 与 ETO（第二刀）
 - [ ] V2 出图 CJK 字体（DejaVu 缺中文导致注记方框）
-- [ ] 如需：为 `_sid_not_joined` 加离线单测（不请求 API）
+- [ ] 如需：为 `_sid_not_joined` / `_pin_profile_start` 加离线单测
 
 ## 阻塞
 
@@ -45,5 +46,5 @@
 
 ## 最近验证
 
-- 2026-08-04：确认 `.om_cache/` 有天气缓存；`v2infl_*` 与 `v2fc_*` 分 tag，inflight 仅复用同 tag 同 hash 条目。
-- 2026-08-04：[I5] 落地并出图 `route_v2_inflight.png`；日志 SID 分支与离线断言通过。
+- 2026-08-04：`.om_cache/` 天气缓存可用；`v2infl_*` 与 `v2fc_*` 分 tag。
+- 2026-08-04：[I5] 绿线 + 蓝线起点一并修正；出图复验见上清单。

@@ -856,6 +856,31 @@ def _sid_not_joined(residual_km, x_nearest):
     return residual_km > JOIN_RESID_KM and x_nearest < JOIN_NEAR_X_KM
 
 
+def _pin_profile_start(opts, x_now, alt_now):
+    """建议剖面钉在当前机位: advisor 的 j0=searchsorted 可能落在下一采样列,
+    左端与 now 标记之间会留空。在每条 option 前端插入 (x_now, alt_now)。"""
+    x_now, alt_now = float(x_now), float(alt_now)
+    out = []
+    for o in opts:
+        d = np.asarray(o["dist"], float)
+        a = np.asarray(o["alt"], float)
+        if len(d) == 0 or abs(d[0] - x_now) < 0.05:
+            out.append(o)
+            continue
+        if d[0] < x_now - 0.05:
+            # 不应出现: recommend(start=) 已裁掉左侧; 兜底再裁一次
+            m = d >= x_now - 1e-6
+            d, a = d[m], a[m]
+            if len(d) == 0:
+                out.append(o)
+                continue
+        o = dict(o)
+        o["dist"] = np.concatenate([[x_now], d])
+        o["alt"] = np.concatenate([[alt_now], a])
+        out.append(o)
+    return out
+
+
 def save_plan(route_key, dep_dt, opts, notes, meta):
     """[I4] 场景①落盘, 供事后作真·事前对照 (只存数字, 不存图)"""
     PLAN_DIR.mkdir(exist_ok=True)
@@ -1005,7 +1030,10 @@ def run_inflight(args):
     # 飞机常在 SID 上背离航路, 后者会把当前高度取成航路起点附近的低空值。
     #
     # [I5] SID 未汇合: 最近邻常塌到 VHHH@0 km, 却带着已爬升高度, 图上像「机场
-    # 上空 3500 m」。未汇合时禁止钉 0、绿线改画沿迹高度, 剩余威胁仍自计划起点算。
+    # 上空 3500 m」。未汇合时:
+    #   - 绿线 = 沿迹实际高度 (起飞端示意, 非计划进度)
+    #   - 蓝线/建议 = 从当前机位起的剩余计划剖面, 不再从 VHHH@0 重画整段爬升
+    #   - 底图气象仍沿完整计划轴取数 (威胁场要覆盖全程)
     dmin, ep, al = project_track(track, lats, lons)
     d_last = v1.haversine_km(track[-1]["lat"], track[-1]["lon"],
                              np.asarray(lats, float), np.asarray(lons, float))
@@ -1022,30 +1050,29 @@ def run_inflight(args):
 
     not_joined = _sid_not_joined(residual, x_nn)
     if not_joined:
-        j_now = 0
-        x_now = 0.0
         flown = np.zeros(len(dist), dtype=bool)
-        # 机位标记用沿迹里程落在起飞端, 不与「计划进度 0 = 在 ARP」混读
+        # 沿迹里程作起飞端进度代理, 供机位标记 + 蓝线起点; 不是计划轴真进度
         marker_x = float(min(t_cum[-1], JOIN_NEAR_X_KM)) if len(t_cum) else 0.0
+        x_now = marker_x
         now_lab = L(f"SID未汇合 {alt_now:.0f}m 残差{residual:.0f}km",
                     f"SID unjoined {alt_now:.0f}m off {residual:.0f}km")
         act_x = np.minimum(t_cum, JOIN_NEAR_X_KM) if len(t_cum) else t_cum
         actual_profile = (act_x, t_alt) if len(t_cum) >= 2 else None
         print(f"[inflight] SID/未汇合: 距计划轴 {residual:.0f} km "
               f"(最近邻计划里程 {x_nn:.0f} km), 沿迹 {float(t_cum[-1]):.0f} km "
-              f"@ {alt_now:.0f} m; 不钉计划轴 0 km, 剩余段仍自起点推算")
+              f"@ {alt_now:.0f} m; 绿线=沿迹, 蓝线/建议自 {marker_x:.0f} km 起")
     else:
-        j_now = j_nn
         x_now = x_nn
         flown = (dmin <= PROJ_MATCH_KM) & (ep <= now_dt.timestamp() + 60)
-        flown[j_now + 1:] = False           # 当前位置之后一律按未飞处理
+        j_cut = int(np.searchsorted(dist, x_now))
+        flown[j_cut + 1:] = False           # 当前位置之后一律按未飞处理
         marker_x = x_now
         now_lab = L(f"当前 {alt_now:.0f}m {now_dt:%H:%M}Z",
                     f"now {alt_now:.0f}m")
-        if j_now >= 1:
-            actual_profile = (dist[:j_now + 1], al[:j_now + 1])
+        if j_cut >= 1:
+            actual_profile = (dist[:j_cut + 1], al[:j_cut + 1])
         elif len(t_cum) >= 2:
-            # 刚离地、最近邻仍在 0: 仍画沿迹绿线, 避免 j_now==0 时绿线消失
+            # 刚离地、最近邻仍在 0: 仍画沿迹绿线, 避免绿线消失
             actual_profile = (t_cum, t_alt)
         else:
             actual_profile = None
@@ -1055,28 +1082,37 @@ def run_inflight(args):
                                 track[-1]["lat"], track[-1]["lon"]))
     dt_h = max(1e-6, (track[-1]["t"] - track[-k]["t"]) / 3600.0)
     gs_kmh = seg / dt_h if seg > 1.0 else args.gs * 1.852
-    print(f"[inflight] 当前计划轴 {x_now:.0f} km / {alt_now:.0f} m @ {now_dt:%H:%M}Z"
-          f"{' (SID未汇合)' if not_joined else ''}, "
+    print(f"[inflight] 当前 {x_now:.0f} km / {alt_now:.0f} m @ {now_dt:%H:%M}Z"
+          f"{' (SID未汇合·沿迹代理)' if not_joined else ''}, "
           f"实测地速 {gs_kmh / 1.852:.0f} kt, 剩余 {dist[-1] - x_now:.0f} km")
 
-    epochs = np.where(flown, ep,
-                      now_dt.timestamp() + (dist - x_now) / gs_kmh * 3600.0)
-    t0 = _dt.datetime.fromtimestamp(float(epochs[0]), _dt.timezone.utc)
-    t1 = _dt.datetime.fromtimestamp(float(epochs[-1]), _dt.timezone.utc)
+    # 未汇合: 计划轴上尚无真实已飞列, 全程按「从现在起飞剩余」给气象时次;
+    # 建议剖面的裁剪由 start=(x_now, alt_now) 负责, 与 epoch 起点解耦。
+    if not_joined:
+        epochs = np.full(len(dist), now_dt.timestamp()) + (dist - x_now) / gs_kmh * 3600.0
+        # 起飞端 dist < x_now 的列会得到过去时刻: 钳到 now, 避免历史空洞
+        epochs = np.maximum(epochs, now_dt.timestamp())
+    else:
+        epochs = np.where(flown, ep,
+                          now_dt.timestamp() + (dist - x_now) / gs_kmh * 3600.0)
+    t0 = _dt.datetime.fromtimestamp(float(np.min(epochs)), _dt.timezone.utc)
+    t1 = _dt.datetime.fromtimestamp(float(np.max(epochs)), _dt.timezone.utc)
     tp = {"past_days": int(min(92, max(1, (_now().date() - t0.date()).days + 1))),
           "forecast_days": _forecast_days(t1),
           "models": "ncep_gfs_seamless"}
     idx, used, levels, mats, cols, terrain, hz = _prepare(
         lats, lons, epochs, tp, GFS_URL, "v2infl", "已飞实际+剩余推算")
 
+    # 蓝线/高度建议: 一律从当前机位起, 不再从机场重画爬升段
     opts, notes = _advise(args, dist, terrain, hz, lats, lons, 1,
                           start=(x_now, alt_now))
+    opts = _pin_profile_start(opts, x_now, alt_now)
     if not_joined:
         notes.insert(0, L(
             f"离场 SID 尚未汇入计划航路 (距轴 {residual:.0f} km); "
-            f"绿线为沿迹高度, 非计划进度",
+            f"绿线=沿迹实际, 蓝线=自当前位置起的剩余建议 (非从 VHHH 重画)",
             f"SID not joined (off-axis {residual:.0f} km); "
-            f"green = along-track, not plan progress"))
+            f"green=along-track, blue=remaining advise from now"))
     cs = track[0].get("callsign") or "ADS-B"
     draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist,
             f"POS {now_dt:%m-%d %H:%M}Z"
