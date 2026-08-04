@@ -27,6 +27,8 @@ v3 新增: ADS-B 实际航迹模式
   - --waypoints 提供的导航点仅当落在轨迹 WP_MATCH_KM 内时才用于横轴标注
 
 v4: 数据源 ECMWF -> GFS (气压层 13 -> 23) + 三次样条上采样平滑等值线 + 纵轴 km
+v4.1: 横轴导航点不再抽稀 (密集标签错行显示) + 蓝色模拟航线常驻,
+      ADS-B 模式下与绿色实际高度线形成 模拟 vs 实际 对比
 
 用法:
   在 IDE 中直接运行本文件                               # 使用下方 IDE 默认配置
@@ -63,8 +65,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
 
 # IDE 无参数运行配置：需要切换航路或输出位置时，只修改这里即可。
-IDE_INPUT_FILE = PROJECT_DIR / "data" / "input" / "MU9612_3bab0ccf.csv"   # ADS-B 或导航点文件
-IDE_WAYPOINTS_FILE = PROJECT_DIR / "data" / "input" / "waypoints_VHHH_ZPJH.csv"  # ADS-B 模式标注用
+IDE_INPUT_FILE = PROJECT_DIR / "data" / "input" / "MU9658_40fd64b6.csv"   # ADS-B 或导航点文件
+IDE_WAYPOINTS_FILE = PROJECT_DIR / "data" / "input" / "waypoints_VHHH_ZPPP.csv"  # ADS-B 模式标注用
 IDE_OUTPUT_FILE = PROJECT_DIR / "route_cross_section.png"
 IDE_SELFTEST_OUTPUT_FILE = PROJECT_DIR / "route_cross_section_selftest.png"
 
@@ -500,19 +502,22 @@ def _fill_nan_columns(A):
         A[:, j] = np.interp(idx, idx[ok], A[ok, j])
     return A
 
-def thin_ticks(wp_dist, codes, min_gap_km):
-    """[P1-8] 最小间距抽稀, 始终保留首末点"""
-    keep = [0]
-    for i in range(1, len(wp_dist) - 1):
-        if wp_dist[i] - wp_dist[keep[-1]] >= min_gap_km:
-            keep.append(i)
-    if wp_dist[-1] - wp_dist[keep[-1]] < min_gap_km and len(keep) > 1:
-        keep.pop()
-    keep.append(len(wp_dist) - 1)
-    dropped = [codes[i] for i in range(len(codes)) if i not in keep]
-    if dropped:
-        print(f"[P1-8] 横轴标签抽稀, 隐藏密集点: {dropped}")
-    return [wp_dist[i] for i in keep], [codes[i] for i in keep]
+def stagger_ticks(wp_dist, codes, min_gap_km):
+    """[P1-8 v4.1] 不再抽稀: 全部导航点保留, 与上一标签间距 < min_gap_km 的
+    标签按 1/2 行循环加 "\\n" 前缀错行下移, 避免密集段 45° 斜排重叠"""
+    labels, row = [], 0
+    staggered = []
+    for i, code in enumerate(codes):
+        if i == 0 or wp_dist[i] - wp_dist[i-1] >= min_gap_km:
+            row = 0
+        else:
+            row = (row + 1) % 3
+            if row:
+                staggered.append(code)
+        labels.append("\n" * row + code)
+    if staggered:
+        print(f"[P1-8] 密集标签错行显示: {staggered}")
+    return list(wp_dist), labels
 
 def draw(dist, levels, mats, terrain, wpts, wp_dist,
          time_note, out_png, route_title=None, actual_profile=None):
@@ -580,18 +585,18 @@ def draw(dist, levels, mats, terrain, wpts, wp_dist,
 
     ax.fill_between(dist, 0, terrain, color="0.5", zorder=6)
 
+    # 蓝色模拟航线始终绘制; ADS-B 模式下与绿色实际高度形成对比
+    ax.plot(dist, plan_profile(dist, terrain, CRUISE_ALT_M,
+                               CLIMB_DIST_KM, DESC_DIST_KM),
+            color="#2b6fbb", lw=2.4, zorder=7,
+            label=L("模拟航线 (示意)", "Simulated (schematic)"))
     if actual_profile is not None:
         ax.plot(actual_profile[0], actual_profile[1],
                 color="#3cb371", lw=2.6, zorder=7,
                 label=L("实际高度 (ADS-B)", "Actual (ADS-B)"))
-    else:
-        ax.plot(dist, plan_profile(dist, terrain, CRUISE_ALT_M,
-                                   CLIMB_DIST_KM, DESC_DIST_KM),
-                color="#3cb371", lw=3.2, zorder=7,
-                label=L("计划(示意)", "Planned (schematic)"))
 
-    tick_pos, tick_lab = thin_ticks(list(wp_dist), [w["code"] for w in wpts],
-                                    MIN_TICK_GAP_KM)
+    tick_pos, tick_lab = stagger_ticks(list(wp_dist), [w["code"] for w in wpts],
+                                       MIN_TICK_GAP_KM)
     ax.set_xticks(tick_pos)
     ax.set_xticklabels(tick_lab, rotation=45, ha="right", fontsize=8.5)
     ax.set_xlim(dist[0], dist[-1])
@@ -625,11 +630,11 @@ def draw(dist, levels, mats, terrain, wpts, wp_dist,
     rt = route_title or f"{wpts[0]['code']} \u2192 {wpts[-1]['code']}"
     ax.set_title(
         L(f"航路垂直剖面图  {rt}    "
-          f"GFS 0.25\u00b0 (Open-Meteo)    {time_note}\n"
+          f"ForC    {time_note}\n"
           "等温线(橙) / 等风速线(青,kt) / 切变>8 m\u00b7s\u207b\u00b9/km(绿) / "
           "湿区(灰) / 风羽(kt)",
           f"Route Cross-Section {rt}   "
-          f"GFS 0.25\u00b0 (Open-Meteo)   {time_note}\n"
+          f"   {time_note}\n"
           "Isotherms / Isotachs(kt) / Shear>8(green) / Moist(gray) / Barbs(kt)"),
         fontsize=11)
     ax.legend(loc="upper right", fontsize=9)
