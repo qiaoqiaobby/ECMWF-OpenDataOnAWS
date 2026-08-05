@@ -617,9 +617,8 @@ def draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist, time_note,
         L(f"航路天气剖面图  {rt}  {v1.bjt_stamp()}",
           f"Route Wx Cross-Section  {rt}  {v1.bjt_stamp()}"),
         fontsize=12, y=0.985)
-    # 数据源与作业信息不进标题, 右上角小字保留 (POS/GS/ETA/retrieved 等)
-    fig.text(0.995, 0.960, f"GFS 0.25° (Open-Meteo)    {time_note}",
-             ha="right", fontsize=7.5, color="0.40")
+    # time_note (数据源/POS/GS/ETA/retrieved) 按产品要求不上图, 仅留终端日志
+    print(f"[info] {rt}  GFS 0.25° (Open-Meteo)  {time_note}")
 
     foot = L(
         "积冰为温湿代理 (无云中液态水含量), -15°C 以下对冰晶云会虚警; "
