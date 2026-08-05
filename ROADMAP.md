@@ -2,9 +2,30 @@
 
 ## 当前阶段
 
-航路威胁剖面 V2（`scripts/route_cross_section_V2.py`）飞行中场景可用性修补：离场 SID 与计划航路投影一致性。
+航路威胁剖面 V3（`scripts/route_cross_section_V3.py`）：飞行中「已飞实际 + 剩余多方案」决策版初版可用。
 
 ## 已完成
+
+### 2026-08-05 — V3 飞行中决策版（已飞实际 + 剩余多方案 + TOD）
+
+**动机**：V2 inflight 只给 1 条建议、无下降段信息。飞行中的决策变量是保持/爬/降三选一加 TOD 时机，单方案呈现丢掉了对比信息。
+
+**实现**（`scripts/route_cross_section_V3.py`，新文件，取数/诊断/绘图/优化器全部 import v1/V2/route_advisor 复用）：
+
+| 项 | 说明 |
+|----|------|
+| 完整画布 | 已飞段按 ADS-B 实际画绿线（投影计划轴），机位竖线锚定 |
+| 剩余多方案 | `recommend(start=(x_now, alt_now), n_options=3)`，计划式「主推荐+备选+依据」文本块，剖面含巡航+下降 |
+| TOD 显式化 | `tod_index()` 提取主推荐 TOD，横轴刻度标 `TOD HH:MMZ`，终点刻度标 ETA |
+| 下降段注记 | `descent_note()` 列出 TOD 后穿越的颠簸/积冰带；无威胁也明说 |
+| 缓存同构 | 取数参数与 tag 与 V2 inflight 完全一致，同航班反复出图不重复耗配额 |
+
+**验证**：
+
+- [x] 离线自测：TOD 落在最后在层点、无下降段返回 None、下降段积冰点名、全净场报无显著威胁（断言全过）
+- [x] 实跑 UEA2983 (ZUUU→ZWWW)：机位 1452 km/9174 m，主推荐 9200 m，TOD 2779 km ETO 02:41Z，ETA 02:55Z，图 `data/output/route_cross_inflight_v3_ZUUU_ZWWW.png`
+
+**已知限制**：25 km 采样 × 50 m/km 下降梯度 = 每步 1250 m，薄于约 1.2 km 的威胁带在下降段可能被跨采样漏检（advisor 暴露积分同源，产品内自洽）。
 
 ### 2026-08-04 — inflight SID 未汇合：实际 + 计划剖面 [I5]
 
