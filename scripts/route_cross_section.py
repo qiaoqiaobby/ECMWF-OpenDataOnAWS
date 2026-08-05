@@ -107,6 +107,11 @@ plt.rcParams["axes.unicode_minus"] = False
 def L(zh, en):
     return zh if HAS_CJK else en
 
+def bjt_stamp():
+    """标题用生成时刻, 北京时间: 2026年8月5日 09:29:10(UTC+8)"""
+    t = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=8)
+    return f"{t.year}年{t.month}月{t.day}日 {t:%H:%M:%S}(UTC+8)"
+
 # ======================================================================
 # 1. 解析导航点文件 (自适应: 标准 CSV / Markdown 管道表) [P2]
 # ======================================================================
@@ -627,15 +632,14 @@ def draw(dist, levels, mats, terrain, wpts, wp_dist,
               f"{profile_note}; moist=T\u2212Td\u2264thr(3/1.5\u00b0C)"),
             transform=ax.transAxes, fontsize=7, color="0.35", zorder=9)
 
-    rt = route_title or f"{wpts[0]['code']} \u2192 {wpts[-1]['code']}"
+    rt = route_title or f"{wpts[0]['code']}→{wpts[-1]['code']}"
     ax.set_title(
-        L(f"航路垂直剖面图  {rt}    "
-          f"ForC    {time_note}\n"
-          "等温线(橙) / 等风速线(青,kt) / 切变>8 m\u00b7s\u207b\u00b9/km(绿) / "
-          "湿区(灰) / 风羽(kt)",
-          f"Route Cross-Section {rt}   "
-          f"   {time_note}\n"
-          "Isotherms / Isotachs(kt) / Shear>8(green) / Moist(gray) / Barbs(kt)"),
+        L(f"航路天气剖面图  {rt}  {bjt_stamp()}\n"
+          f"{time_note}    等温线(橙) / 等风速线(青,kt) / "
+          "切变>8 m·s⁻¹/km(绿) / 湿区(灰) / 风羽(kt)",
+          f"Route Wx Cross-Section  {rt}  {bjt_stamp()}\n"
+          f"{time_note}   Isotherms / Isotachs(kt) / Shear>8(green) / "
+          "Moist(gray) / Barbs(kt)"),
         fontsize=11)
     ax.legend(loc="upper right", fontsize=9)
 
@@ -770,8 +774,10 @@ def run_adsb(args):
             if track[-1]["alt_m"] - terrain[-1] < 300
             else L(f"末报{t_on}Z", f"last {t_on}Z"))
     ticks = [(0.0, lab0)]
+    route_str = ""
     if args.waypoints and args.waypoints.is_file():
         wfile = parse_waypoint_table(args.waypoints)
+        route_str = f"{wfile[0]['code']}→{wfile[-1]['code']}  "
         ticks += match_waypoints_to_track(
             wfile, full["cum"], full["lat"], full["lon"], WP_MATCH_KM)
     else:
@@ -781,11 +787,11 @@ def run_adsb(args):
     tick_dist = np.array([d for d, _ in ticks])
 
     retrieved = _dt.datetime.now(_dt.timezone.utc).strftime("%m-%d %H:%MZ")
-    time_note = f"ATO {t_off}-{t_on}Z (ADS-B) retrieved {retrieved}"
+    time_note = f"{d0} ATO {t_off}-{t_on}Z (ADS-B) retrieved {retrieved}"
 
     draw(dist, levels, mats, terrain, tick_wpts, tick_dist,
          time_note, args.output or IDE_OUTPUT_FILE,
-         route_title=f"{callsign}  {d0} (ADS-B)",
+         route_title=f"{route_str}{callsign}  {L('飞行后', 'post-flight')}",
          actual_profile=(full["cum"], full["alt"]))
 
 
@@ -839,7 +845,9 @@ def main(argv=None):
                  f"retrieved {retrieved}")
 
     draw(dist, levels, mats, terrain, wpts, wp_dist,
-         time_note, args.output or IDE_OUTPUT_FILE)
+         time_note, args.output or IDE_OUTPUT_FILE,
+         route_title=f"{wpts[0]['code']}→{wpts[-1]['code']}  "
+                     f"{L('起飞前', 'pre-flight')}")
 
 if __name__ == "__main__":
     main()

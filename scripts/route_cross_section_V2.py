@@ -612,12 +612,14 @@ def draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist, time_note,
               fontsize=7.5, ncol=5, frameon=False, handlelength=1.8,
               columnspacing=1.2)
 
-    rt = route_title or f"{wpts[0]['code']} → {wpts[-1]['code']}"
+    rt = route_title or f"{wpts[0]['code']}→{wpts[-1]['code']}"
     fig.suptitle(
-        L(f"航路威胁剖面 (积冰/颠簸/风切变)  {rt}    "
-          f"GFS 0.25° (Open-Meteo)    {time_note}",
-          f"Route Hazard Cross-Section  {rt}   GFS 0.25°   {time_note}"),
+        L(f"航路天气剖面图  {rt}  {v1.bjt_stamp()}",
+          f"Route Wx Cross-Section  {rt}  {v1.bjt_stamp()}"),
         fontsize=12, y=0.985)
+    # 数据源与作业信息不进标题, 右上角小字保留 (POS/GS/ETA/retrieved 等)
+    fig.text(0.995, 0.960, f"GFS 0.25° (Open-Meteo)    {time_note}",
+             ha="right", fontsize=7.5, color="0.40")
 
     foot = L(
         "积冰为温湿代理 (无云中液态水含量), -15°C 以下对冰晶云会虚警; "
@@ -997,7 +999,8 @@ def run_plan(args):
             f"DEP {dep:%m-%d %H:%M}Z  ETO {used[0][11:]}-{used[-1][11:]}Z  "
             f"GS {args.gs:.0f}kt  retrieved {_now():%m-%d %H:%M}Z",
             args.output or IDE_OUTPUT_FILE,
-            route_title=f"{_route_key(wpts)}  {L('起飞前计划', 'PRE-FLIGHT')}",
+            route_title=f"{wpts[0]['code']}→{wpts[-1]['code']}  "
+                        f"{L('起飞前', 'PRE-FLIGHT')}",
             icon=_icon_for(args, lats, lons, tp, idx), hz=hz,
             options=opts, notes=notes)
 
@@ -1119,7 +1122,8 @@ def run_inflight(args):
             + (f" (+{lag_min:.0f}min lag)" if lag_min > 2 else "")
             + f"  GS {gs_kmh / 1.852:.0f}kt  retrieved {_now():%m-%d %H:%M}Z",
             args.output or IDE_OUTPUT_FILE,
-            route_title=f"{cs}  {L('飞行中', 'IN-FLIGHT')} ({t1.date()})",
+            route_title=f"{wpts[0]['code']}→{wpts[-1]['code']}  {cs}  "
+                        f"{L('飞行中', 'IN-FLIGHT')}",
             actual_profile=actual_profile,
             icon=_icon_for(args, lats, lons, tp, idx), hz=hz,
             options=opts, notes=notes,
@@ -1184,9 +1188,10 @@ def run_review(args):
     draw_v2(dist, levels, mats, cols, terrain,
             [{"code": c, "name": c, "lat": 0, "lon": 0} for _, c in ticks],
             np.array([d for d, _ in ticks]),
-            f"ATO {t_off}-{t_on}Z (ADS-B)  retrieved {_now():%m-%d %H:%M}Z",
+            f"{d0} ATO {t_off}-{t_on}Z (ADS-B)  retrieved {_now():%m-%d %H:%M}Z",
             args.output or IDE_OUTPUT_FILE,
-            route_title=f"{cs}  {d0} {L('飞行后复盘', 'POST-FLIGHT')}",
+            route_title=(f"{wpts[0]['code']}→{wpts[-1]['code']}  " if wpts
+                         else "") + f"{cs}  {L('飞行后', 'POST-FLIGHT')}",
             actual_profile=(full["cum"], full["alt"]),
             icon=_icon_for(args, lats, lons, tp, idx), hz=hz,
             options=opts, notes=notes)

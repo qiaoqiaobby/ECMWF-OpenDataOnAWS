@@ -235,8 +235,8 @@ def run(args):
                + f"  GS {gs_kmh / 1.852:.0f}kt  ETA {eta:%H:%M}Z"
                + f"  retrieved {v2._now():%m-%d %H:%M}Z",
                out,
-               route_title=f"{cs}  {L('飞行中·剩余多方案', 'IN-FLIGHT options')}"
-                           f"  {wpts[0]['code']}→{wpts[-1]['code']}",
+               route_title=f"{wpts[0]['code']}→{wpts[-1]['code']}  {cs}  "
+                           f"{L('飞行中', 'IN-FLIGHT')}",
                actual_profile=actual_profile, hz=hz,
                options=opts, notes=notes,
                now_marker=(x_now, alt_now, now_lab))
