@@ -2,9 +2,31 @@
 
 ## 当前阶段
 
-航路威胁剖面 V3（`scripts/route_cross_section_V3.py`）：飞行中「已飞实际 + 剩余多方案」决策版初版可用。
+航路威胁剖面 V3：飞行中 PNG 可用；Web 交互查看器（schema 2 等值多边形 + 本地 ECharts）初版可用。
 
 ## 已完成
+
+### 2026-08-14 — V3 剖面 Web 交互查看器
+
+**动机**：`web/route_cross_section.html` 是半成品壳，无法打开，威胁带用 25 km 方格，也不是决策系统。需要把同一次 V3 计算变成可双击对照的浅底交互页。
+
+**实现**：
+
+| 项 | 说明 |
+|----|------|
+| schema 2 导出 | `--dump-json` / `--embed`；呈现场走 `_upsample` + `contourf` 多边形 |
+| 文案单一来源 | V2 抽出 `_footer_text`；JSON 带 `option_lines` / `footer` |
+| 本地 ECharts 5.5.0 | `web/vendor/echarts.min.js`；`--embed` 锁在 `web/` |
+| 页面 | 浅底、双 grid 同步缩放、点选方案、POS lag 可辨、不画风羽 |
+
+**验证**：
+
+- [x] `python scripts/route_cross_section_V2.py --selftest` 全部断言通过
+- [x] `python scripts/route_cross_section_V3.py --selftest` 原 TOD/下降段 + 多边形 y 量级 / 碎环 / 地下等温 / embed 越界
+- [x] `--embed` 指到 `data/` 抛 ValueError
+- [x] 同一次实跑 UEA2983：PNG `data/output/route_cross_inflight_v3_ZUUU_ZWWW.png` 与 `web/route_cross_inflight_v3_ZUUU_ZWWW.html`（机位 1452 km / 9174 m，主推荐 12200 m；地形接口本次 400，图上地形为 0）
+
+**已知限制**：Web 不绘风羽；地形仍依赖 Open-Meteo elevation（本次 HTTP 400）；预报场随取数日变化，不得用 08-05 快照公里数验收。
 
 ### 2026-08-05 — V3 飞行中决策版（已飞实际 + 剩余多方案 + TOD）
 
@@ -67,5 +89,6 @@
 
 ## 最近验证
 
+- 2026-08-14：V2/V3 `--selftest` 全过；UEA2983 同一次 run 产出 PNG + embed HTML（schema 2，主推荐 12200 m）。
 - 2026-08-04：`.om_cache/` 天气缓存可用；`v2infl_*` 与 `v2fc_*` 分 tag。
 - 2026-08-04：[I5] 绿线 + 蓝线起点一并修正；出图复验见上清单。

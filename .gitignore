@@ -15,8 +15,11 @@ zpjh_data/
 china_pl_data/
 era5_data/
 download/
-docs
 .om_cache/
+
+# Web 实跑生成物 (模板 / vendor / 夹具保留)
+web/route_cross_inflight_v3_*.json
+web/route_cross_inflight_v3_*.html
 
 # Python
 __pycache__/

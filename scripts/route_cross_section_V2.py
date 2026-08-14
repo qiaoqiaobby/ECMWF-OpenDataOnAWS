@@ -443,6 +443,25 @@ def _option_lines(options, notes):
     return out
 
 
+def _footer_text(options=None):
+    """图面页脚声明。文案与抽离前 draw_v2 内联字符串逐字相同。"""
+    foot = L(
+        "积冰为温湿代理 (无云中液态水含量), -15°C 以下对冰晶云会虚警; "
+        "Ri/切变阈值为通用值, 未经本场 PIREP/QAR 回标, 且受层距限制; "
+        "颠簸区为层内包络 (窗口内取最不稳定值), 表示该区域内存在颠簸层而非每点均颠簸; "
+        f"对流标记 实心=CAPE>{CONV_CAPE:.0f} ∩ CIN<{CONV_CIN:.0f} ∩ "
+        f"LI<{CONV_LI:.0f} ∩ w{VV_LEVEL}hPa>{CONV_VV_MS} m/s, 空心=前三项满足但无强上升",
+        "Icing is a T/RH proxy (no LWC); Ri & shear thresholds not locally "
+        "calibrated; hollow marker = thermodynamics only")
+    if options:
+        foot += L("; 建议基于单一模式确定性预报, 未含多模式一致性; "
+                  "高度层为中国米制 RVSM, 仅适用于境内航段; "
+                  "下限为地形+600 m 余度, 非航图 MEA",
+                  "; single-model deterministic forecast; China metric RVSM levels; "
+                  "floor = terrain+600 m, not MEA")
+    return foot
+
+
 def draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist, time_note,
             out_png, route_title=None, actual_profile=None, icon=None,
             hz=None, options=None, notes=None, now_marker=None):
@@ -620,20 +639,7 @@ def draw_v2(dist, levels, mats, cols, terrain, wpts, wp_dist, time_note,
     # time_note (数据源/POS/GS/ETA/retrieved) 按产品要求不上图, 仅留终端日志
     print(f"[info] {rt}  GFS 0.25° (Open-Meteo)  {time_note}")
 
-    foot = L(
-        "积冰为温湿代理 (无云中液态水含量), -15°C 以下对冰晶云会虚警; "
-        "Ri/切变阈值为通用值, 未经本场 PIREP/QAR 回标, 且受层距限制; "
-        "颠簸区为层内包络 (窗口内取最不稳定值), 表示该区域内存在颠簸层而非每点均颠簸; "
-        f"对流标记 实心=CAPE>{CONV_CAPE:.0f} ∩ CIN<{CONV_CIN:.0f} ∩ "
-        f"LI<{CONV_LI:.0f} ∩ w{VV_LEVEL}hPa>{CONV_VV_MS} m/s, 空心=前三项满足但无强上升",
-        "Icing is a T/RH proxy (no LWC); Ri & shear thresholds not locally "
-        "calibrated; hollow marker = thermodynamics only")
-    if options:
-        foot += L("; 建议基于单一模式确定性预报, 未含多模式一致性; "
-                  "高度层为中国米制 RVSM, 仅适用于境内航段; "
-                  "下限为地形+600 m 余度, 非航图 MEA",
-                  "; single-model deterministic forecast; China metric RVSM levels; "
-                  "floor = terrain+600 m, not MEA")
+    foot = _footer_text(options)
     if options:
         # twinx 会让 tight_layout 的 rect 失效 (实测顶部仍被占满), 故显式布局:
         # 顶部留给标题/方案块/图例, 底部留给横轴标签与脚注

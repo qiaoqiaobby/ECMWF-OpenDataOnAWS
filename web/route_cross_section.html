@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>航路天气剖面图</title>
+<!-- ECharts 5.5.0, npm echarts@5.5.0 dist/echarts.min.js, Apache-2.0 -->
+<script src="vendor/echarts.min.js"></script>
+<style>
+  :root {
+    --bg: #ffffff;
+    --fg: #1f1f1f;
+    --muted: #616161;
+    --line: #d4d4d4;
+    --stale: #b45309;
+    --error: #9f1239;
+    --hover: #f5f5f5;
+    --active: #eeeeee;
+    --sim: #2b6fbb;
+    --act: #3cb371;
+    --iso: #5a5a5a;
+    --terrain: #737373;
+    --conv: #d1495b;
+    --gust: #e8a33d;
+    --icing-1: #d7edf2;
+    --icing-2: #86c6d4;
+    --icing-3: #1f8fa3;
+    --turb-1: #f7d3cd;
+    --turb-2: #d1495b;
+    --shear-1: #f7d6ee;
+    --shear-2: #e191cd;
+    --shear-3: #b5179e;
+    --page-x: 22px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 12px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif;
+  }
+  header {
+    padding: 12px var(--page-x) 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  header h1 { margin: 0 0 4px; font-size: 16px; font-weight: 600; line-height: 1.4; }
+  header .meta { color: var(--muted); font-size: 12px; }
+  header .meta.stale { color: var(--stale); }
+  #options { padding: 8px var(--page-x) 4px; }
+  #options .opt {
+    font-size: 13px; line-height: 1.5; color: var(--muted);
+    padding: 2px 8px 2px 10px; cursor: pointer; border-left: 3px solid transparent;
+  }
+  #options .opt:hover { background: var(--hover); }
+  #options .opt:active { background: var(--active); }
+  #options .opt:focus { outline: 2px solid var(--sim); outline-offset: 1px; }
+  #options .opt.primary, #options .opt.selected { color: var(--fg); font-weight: 600; }
+  #options .opt.selected { border-left-color: var(--sim); }
+  #options .extra { font-size: 13px; color: var(--muted); padding: 2px 8px 2px 13px; }
+  #status { padding: 8px var(--page-x); color: var(--error); display: none; }
+  #status.show { display: block; }
+  #chart { width: 100%; height: 720px; }
+  .legend {
+    padding: 8px var(--page-x) 4px; color: var(--muted); font-size: 12px;
+    display: flex; flex-wrap: wrap; gap: 6px 16px;
+  }
+  .legend b { color: var(--fg); font-weight: 600; }
+  .sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px;
+        vertical-align: -1px; margin-right: 4px; }
+  .sw-icing-1 { background: var(--icing-1); }
+  .sw-icing-2 { background: var(--icing-2); }
+  .sw-icing-3 { background: var(--icing-3); }
+  .sw-turb-1 { background: var(--turb-1); }
+  .sw-turb-2 { background: var(--turb-2); }
+  .sw-shear-1 { background: var(--shear-1); }
+  .sw-shear-2 { background: var(--shear-2); }
+  .sw-shear-3 { background: var(--shear-3); }
+  .sw-sim { background: var(--sim); }
+  .sw-act { background: var(--act); }
+  .sw-terrain { background: var(--terrain); }
+  #footer {
+    padding: 8px var(--page-x) 22px; color: var(--muted); font-size: 12px; line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">航路天气剖面图</h1>
+  <div class="meta" id="meta"></div>
+</header>
+<div id="options"></div>
+<div id="status"></div>
+<div id="chart"></div>
+<div class="legend" id="legend"></div>
+<div id="footer"></div>
+
+<script id="data" type="application/json">__INLINE_JSON__</script>
+<script>
+(function () {
+  function showStatus(msg) {
+    var el = document.getElementById('status');
+    el.textContent = msg;
+    el.className = 'show';
+  }
+
+  if (typeof echarts === 'undefined') {
+    showStatus('未找到本地 ECharts（web/vendor/echarts.min.js）。请在 web/ 目录打开页面。');
+    return;
+  }
+
+  function getData() {
+    var el = document.getElementById('data');
+    var txt = el.textContent.trim();
+    if (txt && txt !== '__INLINE_JSON__' && txt !== '{}') {
+      try { return JSON.parse(txt); }
+      catch (e) {
+        showStatus('内嵌 JSON 解析失败: ' + e.message);
+        return undefined;
+      }
+    }
+    return null;
+  }
+
+  var D = getData();
+  if (D === undefined) return;
+  if (!D) {
+    var url = new URLSearchParams(location.search).get('data') ||
+              'fixtures/selftest.json';
+    document.getElementById('status').textContent = '正在读取数据…';
+    document.getElementById('status').className = 'show';
+    fetch(url).then(function (r) {
+      if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+      return r.json();
+    }).then(function (data) {
+      document.getElementById('status').className = '';
+      render(data);
+    }).catch(function (e) {
+      showStatus('未找到内嵌数据，且无法从 ' + url + ' 加载（' + e.message +
+                 '）。请通过 ?data=fixtures/selftest.json 指定，或使用 --embed 自包含页。');
+    });
+    return;
+  }
+  render(D);
+})();
+
+function render(D) {
+  var status = document.getElementById('status');
+  var missingHaz = !D.hazards;
+  if (missingHaz) {
+    status.textContent = '威胁带缺失';
+    status.className = 'show';
+  }
+
+  function token(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+  var COLORS = {
+    icing: [token('--icing-1'), token('--icing-2'), token('--icing-3')],
+    turb: [token('--turb-1'), token('--turb-2')],
+    vws: [token('--shear-1'), token('--shear-2'), token('--shear-3')]
+  };
+  var C_SIM = token('--sim');
+  var C_ACT = token('--act');
+  var C_ISO = token('--iso');
+  var C_TERRAIN = token('--terrain');
+  var C_CONV = token('--conv');
+  var C_GUST = token('--gust');
+  var C_FG = token('--fg');
+  var C_MUTED = token('--muted');
+  var C_LINE = token('--line');
+  var C_BG = token('--bg');
+  var C_HOVER = token('--hover');
+  var C_ACTIVE = token('--active');
+  var ALPHA = { icing: [0.55, 0.75, 0.90], turb: [0.45, 0.75], vws: [0.30, 0.55, 0.75] };
+  var DESC = {
+    icing: {1: '轻度积冰', 2: '中度积冰', 3: '重度积冰'},
+    turb: {1: '可能颠簸 (Ri 0.25~1)', 2: '强颠簸 (Ri<0.25)'},
+    vws: {1: '轻 (3~6 kt/1000ft)', 2: '中 (6~9)', 3: '重 (>9)'}
+  };
+
+  var terrain = D.terrain || [];
+  var fx = (D.flags && D.flags.x) || [];
+  var xmin = 0, xmax = 1;
+  function consider(xs) {
+    (xs || []).forEach(function (v) {
+      if (v != null && isFinite(v)) {
+        if (v < xmin) xmin = v;
+        if (v > xmax) xmax = v;
+      }
+    });
+  }
+  xmin = Infinity; xmax = -Infinity;
+  consider(fx);
+  consider(D.ticks && D.ticks.map(function (t) { return t.dist; }));
+  (D.options || []).forEach(function (o) { consider(o.dist); });
+  if (D.actual) consider(D.actual.x);
+  if (!isFinite(xmin)) { xmin = 0; xmax = 1; }
+  if (xmax <= xmin) xmax = xmin + 1;
+
+  function km(m) { return m / 1000; }
+
+  function ringsToPath(rings, api) {
+    var d = '';
+    (rings || []).forEach(function (ring) {
+      ring.forEach(function (pt, i) {
+        var p = api.coord([pt[0], km(pt[1])]);
+        d += (i === 0 ? 'M' : 'L') + p[0] + ' ' + p[1] + ' ';
+      });
+      d += 'Z ';
+    });
+    return d;
+  }
+
+  function hazardSeries(key, items, z) {
+    var palette = COLORS[key], al = ALPHA[key];
+    var src = items || [];
+    return {
+      type: 'custom', name: key, xAxisIndex: 0, yAxisIndex: 0, z: z, clip: true,
+      data: src.map(function (it) {
+        var r0 = (it.rings && it.rings[0] && it.rings[0][0]) || [0, 0];
+        return [r0[0], km(r0[1]), it.sev];
+      }),
+      renderItem: function (params, api) {
+        var it = src[params.dataIndex];
+        if (!it) return;
+        var sev = it.sev || 1;
+        return {
+          type: 'path',
+          shape: { pathData: ringsToPath(it.rings, api) },
+          style: {
+            fill: palette[sev - 1] || palette[0],
+            fillOpacity: al[sev - 1] || al[0],
+            fillRule: 'evenodd',
+            stroke: 'none'
+          }
+        };
+      }
+    };
+  }
+
+  function lineKm(xs, ys) {
+    var out = [];
+    (xs || []).forEach(function (x, i) {
+      var y = ys[i];
+      if (x == null || y == null || !isFinite(x) || !isFinite(y)) return;
+      out.push([x, km(y)]);
+    });
+    return out;
+  }
+
+  var selected = 0;
+  (D.options || []).forEach(function (o, i) { if (o.primary) selected = i; });
+
+  function optStyle(o, idx) {
+    var on = idx === selected;
+    var primary = !!o.primary;
+    return {
+      color: C_SIM,
+      width: on ? 3 : (primary ? 2.2 : 1.3),
+      type: primary ? 'solid' : [5, 3],
+      opacity: on ? 1 : 0.35
+    };
+  }
+
+  var series = [];
+
+  if (!missingHaz) {
+    series.push(hazardSeries('vws', D.hazards.vws, 1));
+    series.push(hazardSeries('icing', D.hazards.icing, 2));
+    series.push(hazardSeries('turb', D.hazards.turb, 3));
+  }
+
+  var iso = D.iso || {};
+  function isoSeries(name, lines, dashed, z) {
+    (lines || []).forEach(function (line, i) {
+      series.push({
+        type: 'line', name: name, xAxisIndex: 0, yAxisIndex: 0, z: z,
+        data: line.map(function (pt) { return [pt[0], km(pt[1])]; }),
+        showSymbol: false, silent: true,
+        lineStyle: { color: C_ISO, width: dashed ? 1 : 1.4, type: dashed ? 'dashed' : 'solid' }
+      });
+    });
+  }
+  isoSeries('0°C', iso['0'], false, 5);
+  isoSeries('-20°C', iso['-20'], true, 5);
+
+  if (terrain.length && fx.length) {
+    series.push({
+      type: 'line', name: '地形', xAxisIndex: 0, yAxisIndex: 0, z: 8,
+      data: fx.map(function (x, i) { return [x, km(terrain[i] != null ? terrain[i] : terrain[terrain.length - 1])]; }),
+      showSymbol: false, connectNulls: true,
+      lineStyle: { color: C_TERRAIN, width: 1 },
+      areaStyle: { color: C_TERRAIN, opacity: 0.45 }
+    });
+  } else if (terrain.length) {
+    var step = (xmax - xmin) / Math.max(1, terrain.length - 1);
+    series.push({
+      type: 'line', name: '地形', xAxisIndex: 0, yAxisIndex: 0, z: 8,
+      data: terrain.map(function (t, i) { return [xmin + i * step, km(t)]; }),
+      showSymbol: false,
+      lineStyle: { color: C_TERRAIN, width: 1 },
+      areaStyle: { color: C_TERRAIN, opacity: 0.45 }
+    });
+  }
+
+  (D.options || []).forEach(function (o, idx) {
+    series.push({
+      type: 'line', name: 'opt-' + idx, xAxisIndex: 0, yAxisIndex: 0,
+      z: o.primary ? 9.1 : 9.0,
+      data: lineKm(o.dist, o.alt),
+      showSymbol: false, connectNulls: true,
+      lineStyle: optStyle(o, idx)
+    });
+  });
+
+  if (D.actual) {
+    series.push({
+      type: 'line', name: '已飞实际', xAxisIndex: 0, yAxisIndex: 0, z: 9.2,
+      data: lineKm(D.actual.x, D.actual.alt),
+      showSymbol: false, connectNulls: true,
+      lineStyle: { color: C_ACT, width: 2.6 }
+    });
+  }
+
+  if (D.now) {
+    var nx = D.now.x, na = km(D.now.alt);
+    series.push({
+      type: 'line', name: '机位线', xAxisIndex: 0, yAxisIndex: 0, z: 9.3,
+      data: [[nx, 0], [nx, na]], symbol: 'none',
+      lineStyle: { color: C_MUTED, type: [4, 3], width: 1.1 }
+    });
+    series.push({
+      type: 'scatter', name: '当前机位', xAxisIndex: 0, yAxisIndex: 0, z: 9.4,
+      data: [{ value: [nx, na], label: { formatter: D.now.label, show: true, position: 'right', color: C_FG, fontSize: 12 } }],
+      symbol: 'circle', symbolSize: 7, itemStyle: { color: C_FG }
+    });
+  }
+
+  if (D.flags && fx.length) {
+    function flagData(arr, y) {
+      var out = [];
+      (arr || []).forEach(function (v, i) { if (v) out.push([fx[i], y]); });
+      return out;
+    }
+    series.push({
+      type: 'scatter', name: '热力', xAxisIndex: 1, yAxisIndex: 2, z: 21,
+      data: flagData(D.flags.thermo, 0.68),
+      symbol: 'triangle', symbolSize: 8,
+      itemStyle: { color: 'rgba(0,0,0,0)', borderColor: C_CONV, borderWidth: 1.2 }
+    });
+    series.push({
+      type: 'scatter', name: '对流', xAxisIndex: 1, yAxisIndex: 2, z: 22,
+      data: flagData(D.flags.conv, 0.68),
+      symbol: 'triangle', symbolSize: 8, itemStyle: { color: C_CONV }
+    });
+    series.push({
+      type: 'scatter', name: '强阵风', xAxisIndex: 1, yAxisIndex: 2, z: 21,
+      data: flagData(D.flags.gust, 0.28),
+      symbol: 'rect', symbolSize: 6, itemStyle: { color: C_GUST }
+    });
+  }
+
+  if (D.ticks && D.ticks.length) {
+    series.push({
+      type: 'scatter', name: '导航点', xAxisIndex: 1, yAxisIndex: 2, z: 20,
+      clip: false,
+      data: D.ticks.map(function (t) {
+        var bold = String(t.code).indexOf('TOD') === 0;
+        return {
+          value: [t.dist, 0.0],
+          label: {
+            show: true, formatter: t.code, position: 'bottom', rotate: 45,
+            fontSize: 12, color: C_MUTED, fontWeight: bold ? 600 : 400,
+            distance: 6
+          }
+        };
+      }),
+      symbol: 'none'
+    });
+  }
+
+  var hpa = (D.axis && D.axis.hpa) || [];
+  var hpaVals = hpa.map(function (h) { return km(h.z_m); });
+
+  var option = {
+    backgroundColor: C_BG,
+    animation: false,
+    tooltip: {
+      trigger: 'item',
+      backgroundColor: C_BG, borderColor: C_LINE,
+      textStyle: { color: C_FG, fontSize: 12 },
+      formatter: function (p) {
+        if (p.seriesType === 'custom') {
+          var key = p.seriesName;
+          var d = DESC[key] || {};
+          return (key === 'icing' ? '积冰' : key === 'turb' ? '颠簸' : '风切变') +
+                 '<br/>距离 ' + Number(p.value[0]).toFixed(0) + ' km<br/>' +
+                 (d[p.value[2]] || '');
+        }
+        if (p.seriesType === 'line' && p.value) {
+          return p.seriesName + '<br/>距离 ' + Number(p.value[0]).toFixed(0) +
+                 ' km<br/>高度 ' + Number(p.value[1]).toFixed(2) + ' km';
+        }
+        return p.seriesName;
+      }
+    },
+    grid: [
+      { left: 48, right: 48, top: 24, bottom: 200 },
+      { left: 48, right: 48, bottom: 92, height: 76 }
+    ],
+    dataZoom: [
+      { type: 'inside', xAxisIndex: [0, 1], filterMode: 'none' },
+      { type: 'slider', xAxisIndex: [0, 1], bottom: 6, height: 14, filterMode: 'none',
+        borderColor: C_LINE, backgroundColor: C_HOVER,
+        fillerColor: 'rgba(43,111,187,0.18)', textStyle: { color: C_MUTED, fontSize: 12 } }
+    ],
+    xAxis: [
+      {
+        type: 'value', gridIndex: 0, min: xmin, max: xmax,
+        axisLabel: { show: false }, axisTick: { show: false },
+        axisLine: { lineStyle: { color: C_LINE } },
+        splitLine: { show: false }
+      },
+      {
+        type: 'value', gridIndex: 1, min: xmin, max: xmax,
+        axisTick: { show: false },
+        axisLabel: { show: false },
+        axisLine: { lineStyle: { color: C_LINE } },
+        splitLine: { show: false }
+      }
+    ],
+    yAxis: [
+      {
+        type: 'value', gridIndex: 0, min: 0, max: 16, interval: 2,
+        name: '高度 (km)', nameTextStyle: { color: C_MUTED, fontSize: 12 },
+        axisLine: { lineStyle: { color: C_LINE } },
+        axisLabel: { color: C_MUTED, fontSize: 12 },
+        splitLine: { lineStyle: { color: C_ACTIVE } }
+      },
+      {
+        type: 'value', gridIndex: 0, min: 0, max: 16, position: 'right',
+        name: '(hPa)', nameTextStyle: { color: C_MUTED, fontSize: 12 },
+        axisTick: { customValues: hpaVals },
+        axisLabel: {
+          customValues: hpaVals, fontSize: 12, color: C_MUTED,
+          formatter: function (v) {
+            var best = null, bd = 1e9;
+            hpa.forEach(function (h) {
+              var d = Math.abs(km(h.z_m) - v);
+              if (d < bd) { bd = d; best = h; }
+            });
+            return best ? String(best.hpa) : '';
+          }
+        },
+        axisLine: { lineStyle: { color: C_LINE } },
+        splitLine: { show: false }
+      },
+      {
+        type: 'value', gridIndex: 1, min: 0, max: 1, show: false
+      }
+    ],
+    series: series
+  };
+
+  var chart = echarts.init(document.getElementById('chart'));
+  chart.setOption(option);
+  window.addEventListener('resize', function () { chart.resize(); });
+
+  document.getElementById('title').textContent = (D.route && D.route.title) || '航路天气剖面图';
+  var meta = document.getElementById('meta');
+  var note = (D.route && D.route.time_note) || '';
+  meta.textContent = note;
+  if (/lag/i.test(note)) meta.className = 'meta stale';
+  else meta.className = 'meta';
+
+  var lines = D.option_lines || [];
+  var nOpt = (D.options || []).length;
+  var box = document.getElementById('options');
+  box.innerHTML = '';
+  lines.forEach(function (line, i) {
+    var div = document.createElement('div');
+    if (i < nOpt) {
+      div.className = 'opt' + ((D.options[i] && D.options[i].primary) ? ' primary' : '') +
+                      (i === selected ? ' selected' : '');
+      div.tabIndex = 0;
+      div.setAttribute('data-i', String(i));
+      div.textContent = line;
+      function pick() {
+        selected = i;
+        [].forEach.call(box.querySelectorAll('.opt'), function (el, j) {
+          if (j === selected) el.classList.add('selected');
+          else el.classList.remove('selected');
+        });
+        var patch = { series: (D.options || []).map(function (o, idx) {
+          return { name: 'opt-' + idx, lineStyle: optStyle(o, idx) };
+        }) };
+        chart.setOption(patch);
+      }
+      div.addEventListener('click', pick);
+      div.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); }
+      });
+    } else {
+      div.className = 'extra';
+      div.textContent = line;
+    }
+    box.appendChild(div);
+  });
+
+  document.getElementById('legend').innerHTML =
+    '<span><b>威胁带</b></span>' +
+    '<span><i class="sw sw-icing-1"></i>积冰轻</span>' +
+    '<span><i class="sw sw-icing-2"></i>积冰中</span>' +
+    '<span><i class="sw sw-icing-3"></i>积冰强</span>' +
+    '<span><i class="sw sw-turb-1"></i>颠簸可能</span>' +
+    '<span><i class="sw sw-turb-2"></i>颠簸强</span>' +
+    '<span><i class="sw sw-shear-1"></i>切变5</span>' +
+    '<span><i class="sw sw-shear-2"></i>切变10</span>' +
+    '<span><i class="sw sw-shear-3"></i>切变15</span>' +
+    '<span><i class="sw sw-sim"></i>建议</span>' +
+    '<span><i class="sw sw-act"></i>实际</span>' +
+    '<span><i class="sw sw-terrain"></i>地形</span>' +
+    '<span>未绘风羽</span>';
+
+  document.getElementById('footer').textContent = D.footer || '';
+}
+</script>
+</body>
+</html>

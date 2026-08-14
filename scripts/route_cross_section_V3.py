@@ -25,11 +25,13 @@
 """
 
 import sys
+import json
 import argparse
 import datetime as _dt
 from pathlib import Path
 
 import numpy as np
+import matplotlib.pyplot as plt
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import route_cross_section as v1        # noqa: E402
@@ -42,6 +44,10 @@ PROJECT_DIR = v1.PROJECT_DIR
 IDE_INPUT_FILE = PROJECT_DIR / "data" / "input" / "EU2983_4103a9da (1).csv"
 IDE_WAYPOINTS_FILE = PROJECT_DIR / "data" / "input" / "waypoints_ZUUU_ZWWW.csv"
 OUTPUT_DIR = PROJECT_DIR / "data" / "output"
+WEB_DIR = PROJECT_DIR / "web"
+WEB_TEMPLATE = WEB_DIR / "route_cross_section.html"
+MIN_RING_AREA = 1500.0         # km·m; 约 2 个 5km×250m 粗格, 丢掉单格噪声
+HPA_TICKS = (1000, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200, 150)
 
 
 # ======================================================================
@@ -100,6 +106,10 @@ def parse_args(argv=None):
     ap.add_argument("--selftest", action="store_true", help="离线自测, 不请求 API")
     ap.add_argument("--no-cache", action="store_true", help="禁用响应缓存")
     ap.add_argument("-o", "--output", type=Path, help="输出 PNG 路径")
+    ap.add_argument("--dump-json", type=Path,
+                    help="导出交互式网页数据 JSON (schema 2: 等值多边形)")
+    ap.add_argument("--embed", type=Path,
+                    help="写出自包含 HTML, 路径必须位于项目 web/ 下")
     return ap.parse_args(argv)
 
 
@@ -225,21 +235,213 @@ def run(args):
     tick_dist = np.array([td for td, _ in ticks])
 
     cs = track[0].get("callsign") or "ADS-B"
+    time_note = (f"POS {now_dt:%m-%d %H:%M}Z"
+                 + (f" (+{lag_min:.0f}min lag)" if lag_min > 2 else "")
+                 + f"  GS {gs_kmh / 1.852:.0f}kt  ETA {eta:%H:%M}Z"
+                 + f"  retrieved {v2._now():%m-%d %H:%M}Z")
     out = args.output or (
         OUTPUT_DIR / f"route_cross_inflight_v3_{wpts[0]['code']}_"
                      f"{wpts[-1]['code']}.png")
     out.parent.mkdir(parents=True, exist_ok=True)
+    if args.dump_json or args.embed:
+        _export_web(args, dist, terrain, hz, levels, opts, notes,
+                    actual_profile, (x_now, alt_now, now_lab),
+                    tick_wpts, tick_dist, cs, wpts, time_note)
     v2.draw_v2(dist, levels, mats, cols, terrain, tick_wpts, tick_dist,
-               f"POS {now_dt:%m-%d %H:%M}Z"
-               + (f" (+{lag_min:.0f}min lag)" if lag_min > 2 else "")
-               + f"  GS {gs_kmh / 1.852:.0f}kt  ETA {eta:%H:%M}Z"
-               + f"  retrieved {v2._now():%m-%d %H:%M}Z",
-               out,
+               time_note, out,
                route_title=f"{wpts[0]['code']}→{wpts[-1]['code']}  {cs}  "
                            f"{L('飞行中', 'IN-FLIGHT')}",
                actual_profile=actual_profile, hz=hz,
                options=opts, notes=notes,
                now_marker=(x_now, alt_now, now_lab))
+
+
+# ======================================================================
+# 2.5 交互页导出 (schema 2: 与 draw_v2 同源的等值多边形)
+# ======================================================================
+def _ring_area(ring):
+    """多边形面积, 单位与顶点一致 (km * m)。"""
+    if len(ring) < 3:
+        return 0.0
+    a = 0.0
+    n = len(ring)
+    for i in range(n):
+        x1, y1 = ring[i]
+        x2, y2 = ring[(i + 1) % n]
+        a += x1 * y2 - x2 * y1
+    return abs(a) * 0.5
+
+
+def _contour_polygons(X, Z, F, edges, min_area=MIN_RING_AREA):
+    """contourf 分档 -> [{sev, rings}]; y 保持米, 不换单位。抽完关图。"""
+    F = np.asarray(F, float)
+    if not np.any(np.isfinite(F)):
+        return []
+    fig, ax = plt.subplots()
+    try:
+        cs = ax.contourf(np.asarray(X, float), np.asarray(Z, float), F,
+                         levels=list(edges))
+        out = []
+        for i, path in enumerate(cs.get_paths()):
+            rings = []
+            for poly in path.to_polygons():
+                ring = [[float(x), float(y)] for x, y in poly]
+                if _ring_area(ring) >= min_area:
+                    rings.append(ring)
+            if rings:
+                out.append({"sev": i + 1, "rings": rings})
+        return out
+    finally:
+        plt.close(fig)
+
+
+def _contour_lines(X, Z, F, level):
+    """单条等温线, 顶点 [x_km, z_m]。"""
+    F = np.asarray(F, float)
+    if not np.any(np.isfinite(F)):
+        return []
+    fig, ax = plt.subplots()
+    try:
+        cs = ax.contour(np.asarray(X, float), np.asarray(Z, float), F,
+                        levels=[level])
+        lines = []
+        if not cs.allsegs:
+            return lines
+        for seg in cs.allsegs[0]:
+            if len(seg) >= 2:
+                lines.append([[float(x), float(z)] for x, z in seg])
+        return lines
+    finally:
+        plt.close(fig)
+
+
+def _clean_vec(a):
+    a = np.asarray(a, float)
+    return [None if v != v else v for v in a.tolist()]
+
+
+def _hpa_axis(levels, GH):
+    gh_mean = np.nanmean(np.asarray(GH, float), axis=1)
+    out = []
+    for i, g in enumerate(gh_mean):
+        if np.isfinite(g) and g <= v2.Y_TOP_M and int(levels[i]) in HPA_TICKS:
+            out.append({"z_m": float(g), "hpa": int(levels[i])})
+    return out
+
+
+def resolve_under_project(path):
+    p = Path(path)
+    if not p.is_absolute():
+        p = PROJECT_DIR / p
+    return p.resolve()
+
+
+def embed_path_error(path):
+    """路径必须落在 web/ 下。越界返回错误文案, 合法返回 None。"""
+    web = WEB_DIR.resolve()
+    resolved = resolve_under_project(path)
+    try:
+        resolved.relative_to(web)
+    except ValueError:
+        return f"--embed 必须位于 {web} 下, 收到 {resolved}"
+    return None
+
+
+def _staggered_ticks(tick_wpts, tick_dist):
+    pos, lab = v1.stagger_ticks(
+        [float(d) for d in tick_dist],
+        [w["code"] for w in tick_wpts],
+        v1.MIN_TICK_GAP_KM)
+    return [{"dist": float(d), "code": c} for d, c in zip(pos, lab)]
+
+
+def build_web_payload(dist, terrain, hz, levels, opts, notes,
+                      actual_profile, now_marker, tick_wpts, tick_dist,
+                      cs, wpts, time_note):
+    Xf, GHf, Fup = v2._upsample(
+        {"score": hz["score"], "T": hz["T"]}, hz["GH"], dist, terrain)
+    Xm, GHm, Mup = v2._upsample(
+        {"TP": hz["TP"], "VWS": hz["VWS"]}, hz["GH_mid"], dist, terrain)
+    hazards = {
+        "icing": _contour_polygons(Xf, GHf, Fup["score"],
+                                   list(v2.ICING_BINS) + [99]),
+        "turb": _contour_polygons(Xm, GHm, Mup["TP"],
+                                  [v2.TP_MARGINAL, v2.TP_UNSTABLE, 9]),
+        "vws": _contour_polygons(Xm, GHm, Mup["VWS"],
+                                 list(v2.VWS_BINS) + [99]),
+    }
+    iso = {
+        "0": _contour_lines(Xf, GHf, Fup["T"], 0.0),
+        "-20": _contour_lines(Xf, GHf, Fup["T"], -20.0),
+    }
+    title = L(f"航路天气剖面图  {wpts[0]['code']}→{wpts[-1]['code']}  {cs}  "
+              f"飞行中  {v1.bjt_stamp()}",
+              f"Route Wx Cross-Section  {wpts[0]['code']}→{wpts[-1]['code']}  "
+              f"{cs}  IN-FLIGHT  {v1.bjt_stamp()}")
+    return {
+        "schema": 2,
+        "route": {
+            "from": wpts[0]["code"], "to": wpts[-1]["code"],
+            "callsign": cs, "title": title, "time_note": time_note,
+        },
+        "hazards": hazards,
+        "iso": iso,
+        "axis": {"hpa": _hpa_axis(levels, hz["GH"])},
+        "option_lines": v2._option_lines(opts, notes),
+        "footer": v2._footer_text(opts),
+        "terrain": _clean_vec(terrain),
+        "options": [
+            dict({k: o.get(k) for k in
+                  ("label", "primary", "reason", "delta", "score",
+                   "turb_severe", "turb_moderate", "icing_mod_plus", "levels")},
+                 dist=_clean_vec(o["dist"]), alt=_clean_vec(o["alt"]))
+            for o in opts
+        ],
+        "actual": ({"x": _clean_vec(actual_profile[0]),
+                    "alt": _clean_vec(actual_profile[1])}
+                   if actual_profile is not None else None),
+        "now": ({"x": float(now_marker[0]), "alt": float(now_marker[1]),
+                 "label": now_marker[2]} if now_marker is not None else None),
+        "ticks": _staggered_ticks(tick_wpts, tick_dist),
+        "flags": {
+            "x": _clean_vec(dist),
+            "conv": np.asarray(hz["conv_flag"], int).tolist(),
+            "thermo": np.asarray(hz["thermo_flag"], int).tolist(),
+            "gust": np.asarray(hz["gust_flag"], int).tolist(),
+        },
+    }
+
+
+def write_embed(path, payload):
+    err = embed_path_error(path)
+    if err:
+        raise ValueError(err)
+    dest = resolve_under_project(path)
+    tmpl = WEB_TEMPLATE.read_text(encoding="utf-8")
+    needle = '<script id="data" type="application/json">__INLINE_JSON__</script>'
+    if needle not in tmpl:
+        raise RuntimeError(f"模板缺少 data 占位: {WEB_TEMPLATE}")
+    blob = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    dest.write_text(tmpl.replace(needle,
+        '<script id="data" type="application/json">' + blob + '</script>', 1),
+                    encoding="utf-8")
+    print(f"[embed] 已写出 {dest}")
+
+
+def _export_web(args, dist, terrain, hz, levels, opts, notes,
+                actual_profile, now_marker, tick_wpts, tick_dist,
+                cs, wpts, time_note):
+    payload = build_web_payload(
+        dist, terrain, hz, levels, opts, notes, actual_profile, now_marker,
+        tick_wpts, tick_dist, cs, wpts, time_note)
+    if args.dump_json:
+        out = resolve_under_project(args.dump_json)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, allow_nan=False)
+        print(f"[dump] 已导出 {out}")
+    if args.embed:
+        write_embed(args.embed, payload)
 
 
 # ======================================================================
@@ -274,6 +476,44 @@ def selftest():
     assert "无显著威胁" in note2, f"全净场应报无显著威胁: {note2}"
 
     print(f"  TOD @ {dist[j]:.0f} km (剖面 {prof[j]:.0f} m); 注记: {note}")
+
+    print("=== SELFTEST V3: 导出纯函数 ===")
+    foot = v2._footer_text([{"primary": True}])
+    assert "单一模式" in foot and "CAPE>" in foot, foot
+    assert embed_path_error(WEB_DIR / "ok.html") is None
+    assert embed_path_error(PROJECT_DIR / "data" / "no.html") is not None
+
+    # 矩形高值带: 100-200 km × 4000-8000 m, 顶点 y 必须是米量级
+    gx = np.linspace(0.0, 300.0, 61)
+    gz = np.linspace(0.0, 12000.0, 49)
+    X, Z = np.meshgrid(gx, gz)
+    band = ((X >= 100.0) & (X <= 200.0) & (Z >= 4000.0) & (Z <= 8000.0))
+    F = np.where(band, 2.0, 0.0)
+    polys = _contour_polygons(X, Z, F, [0.5, 3.0], min_area=MIN_RING_AREA)
+    assert polys and polys[0]["sev"] == 1, polys
+    ys = [p[1] for r in polys[0]["rings"] for p in r]
+    assert min(ys) > 1000.0 and max(ys) < 16000.0, (min(ys), max(ys))
+
+    # 碎环过滤: 单格噪声丢掉; 80 km × 400 m 细带保留
+    tiny = [[0.0, 0.0], [0.1, 0.0], [0.0, 0.1]]
+    assert _ring_area(tiny) < MIN_RING_AREA
+    F2 = np.zeros_like(F)
+    F2[0, 0] = 2.0
+    assert _contour_polygons(X, Z, F2, [0.5, 3.0], min_area=MIN_RING_AREA) == []
+    thin = ((X >= 80.0) & (X <= 160.0) & (Z >= 5000.0) & (Z <= 5400.0))
+    F3 = np.where(thin, 2.0, 0.0)
+    thin_p = _contour_polygons(X, Z, F3, [0.5, 3.0], min_area=MIN_RING_AREA)
+    assert thin_p and thin_p[0]["rings"], "细带被碎环阈值误删"
+
+    # 等温线不进入地下: 0°C 在 3000 m, 地形 4000 m
+    T = 15.0 - Z / 200.0
+    T = np.where(Z < 4000.0, np.nan, T)
+    iso0 = _contour_lines(X, Z, T, 0.0)
+    for line in iso0:
+        assert all(pt[1] >= 3990.0 for pt in line), line[:3]
+    iso20 = _contour_lines(X, Z, T, -20.0)
+    assert iso20, "地形以上应有 -20°C"
+    print(f"  多边形 y {min(ys):.0f}-{max(ys):.0f} m; iso0 地下={len(iso0)}")
     print("=== SELFTEST V3 全部断言通过 ===")
 
 
