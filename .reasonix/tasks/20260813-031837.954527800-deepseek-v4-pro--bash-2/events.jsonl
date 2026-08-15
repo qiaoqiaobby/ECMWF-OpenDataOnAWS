@@ -1,0 +1,2 @@
+{"sequence":1,"timestamp":"2026-08-13T12:01:54.6948627+08:00","event_type":"state_change","task_id":"20260813-031837.954527800-deepseek-v4-pro--bash-2","session_id":"20260813-031837.954527800-deepseek-v4-pro","state":"running","runtime_state":"alive"}
+{"sequence":2,"timestamp":"2026-08-13T12:31:43.0647491+08:00","event_type":"state_change","task_id":"20260813-031837.954527800-deepseek-v4-pro--bash-2","session_id":"20260813-031837.954527800-deepseek-v4-pro","state":"failed","runtime_state":"exited","error_code":"job_failed"}
